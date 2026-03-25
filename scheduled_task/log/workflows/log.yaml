@@ -1,4 +1,0 @@
-steps:
-  - name: logs
-    type: script
-    file: "$OVERRIDES_PATH/log/log"

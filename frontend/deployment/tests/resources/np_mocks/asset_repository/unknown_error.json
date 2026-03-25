@@ -1,3 +1,0 @@
-{
-  "error": "Unknown error fetching provider: {\"statusCode\":500,\"code\":\"FST_INTERNAL_SERVER_ERROR\",\"error\":\"Internal Server Error\",\"message\":\"Error processing the request\"}"
-}
