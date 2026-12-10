@@ -4,7 +4,7 @@
 # worker bridge. The bridge dials the agent and runs the bash entrypoint on
 # each package-exec action; this image adds the tooling the scope's steps call
 # and bakes the scope in.
-FROM public.ecr.aws/nullplatform/scopes/worker-bridge:2.0.7
+FROM public.ecr.aws/nullplatform/scopes/worker-bridge:2.0.9
 
 USER root
 
