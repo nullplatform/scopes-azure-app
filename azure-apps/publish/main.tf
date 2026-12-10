@@ -38,7 +38,7 @@ module "publish" {
   package_slug             = "np-azure-app-service"
   service_spec_name        = "Azure App Service"
   service_path             = "azure-apps"
-  image_repository         = "nullplatform/scopes/azure-app"
+  image_repository         = "nullplatform/agent-plugins/scopes/azure-app"
   local_specs_path         = abspath("${path.module}/..")
   service_spec_description = "Containers on Azure App Service, with blue-green deployments through deployment slots"
 
