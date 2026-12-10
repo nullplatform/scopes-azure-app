@@ -97,12 +97,25 @@ asset)
 			--provider '.providers["assets-repository"].setup.password' \
 			--env DOCKER_REGISTRY_PASSWORD)
 
-		if [ -n "$DOCKER_REGISTRY_USERNAME" ] && [ -n "$DOCKER_REGISTRY_PASSWORD" ]; then
-			echo "   ✅ registry_auth=credentials (username=$DOCKER_REGISTRY_USERNAME)"
-		else
+		# The asset url comes from the build, the credentials from the platform
+		# team: they only go to the registry they were issued for.
+		registry_server=$(get_config_value \
+			--provider '.providers["assets-repository"].setup.server' \
+			--env DOCKER_REGISTRY_SERVER)
+		registry_server="${registry_server#https://}"
+		registry_server="${registry_server%%/*}"
+		asset_host="${asset_url%%/*}"
+
+		if [ -z "$DOCKER_REGISTRY_USERNAME" ] || [ -z "$DOCKER_REGISTRY_PASSWORD" ]; then
 			DOCKER_REGISTRY_USERNAME=""
 			DOCKER_REGISTRY_PASSWORD=""
 			echo "   ⚠️  registry_auth=none: no credentials in the assets-repository provider, the image must be public"
+		elif [ -z "$registry_server" ] || [ "$registry_server" != "$asset_host" ]; then
+			DOCKER_REGISTRY_USERNAME=""
+			DOCKER_REGISTRY_PASSWORD=""
+			echo "   ⚠️  registry_auth=none: the image is in '$asset_host', not in the assets repository ('${registry_server:-not configured}'), so its credentials are not sent and the image must be public"
+		else
+			echo "   ✅ registry_auth=credentials (username=$DOCKER_REGISTRY_USERNAME)"
 		fi
 		;;
 

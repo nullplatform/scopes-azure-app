@@ -155,6 +155,11 @@ variable "health_check_path" {
   description = "Path for health check endpoint (e.g., /health)"
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.health_check_path == "" || can(regex("^/[A-Za-z0-9._~/%?&=+-]*$", var.health_check_path))
+    error_message = "health_check_path must be empty or a path that starts with '/'."
+  }
 }
 
 variable "health_check_eviction_time_in_min" {

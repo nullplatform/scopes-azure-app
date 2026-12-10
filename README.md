@@ -67,7 +67,7 @@ Per account, namespace or dimension, in the **scope configuration** ([`azure-app
 | | `azure_dns_zone_name`, `azure_dns_zone_resource_group` | cloud provider | Public DNS zone for `azure_dns` |
 | | `azure_managed_certificate` | `true` | Free App Service managed certificate for the custom domain |
 | | `azure_vnet_integration_subnet_id`, `azure_vnet_route_all` | | VNet integration |
-| `registry` | `azure_registry_auth` | `credentials` | `credentials` (assets repository) or `managed_identity` |
+| `registry` | `azure_registry_auth` | `credentials` | `credentials` (assets repository; sent only when the image is in the provider's `server`) or `managed_identity` |
 | | `azure_registry_identity_id`, `azure_registry_identity_client_id` | | User-assigned identity with `AcrPull` |
 | `runtime` | `container_port` | `8080` | Port the container listens on (`WEBSITES_PORT`) |
 | | `always_on`, `system_identity`, `user_assigned_identity_ids` | `true`, `true`, `[]` | |

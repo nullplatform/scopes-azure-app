@@ -76,6 +76,17 @@ if [ -z "$health_path" ]; then
 	health_path="/"
 	strict="false"
 fi
+# The path is appended to the hostname: anything that is not a plain path
+# (for example "@other-host/") would send the request somewhere else.
+if ! [[ "$health_path" =~ ^/[A-Za-z0-9._~/%?\&=+-]*$ ]]; then
+	echo "   ❌ Invalid health check path '$health_path'"
+	echo ""
+	echo "  🔧 How to fix:"
+	echo "    Set a path that starts with '/' in the scope's health check, e.g. /health"
+	echo ""
+	exit 1
+fi
+
 url="https://${hostname}${health_path}"
 
 echo "⏳ Waiting for $HEALTH_TARGET to answer on $url (up to ${timeout_seconds}s)..."

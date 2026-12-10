@@ -31,6 +31,27 @@ run_docker_setup() {
   assert_equal "$(tofu_variable .registry_identity_client_id)" ""
 }
 
+@test "docker_setup: credentials are not sent to a registry other than the assets repository" {
+  CONTEXT=$(echo "$CONTEXT" | jq '.asset.url = "evil.example.com/tools/automation:v1.0.0"')
+
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup" && echo "$TOFU_VARIABLES"'
+
+  assert_equal "$status" "0"
+  assert_contains "$output" "its credentials are not sent"
+  assert_contains "$output" '"docker_registry_url": "https://evil.example.com"'
+  assert_contains "$output" '"docker_registry_username": ""'
+  assert_contains "$output" '"docker_registry_password": ""'
+}
+
+@test "docker_setup: credentials without a configured registry server are not sent" {
+  CONTEXT=$(echo "$CONTEXT" | jq 'del(.providers["assets-repository"].setup.server)')
+
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup" && echo "$TOFU_VARIABLES"'
+
+  assert_equal "$status" "0"
+  assert_contains "$output" '"docker_registry_username": ""'
+}
+
 @test "docker_setup: never prints the registry password" {
   run bash -c 'source "$PROJECT_DIR/scripts/docker_setup"'
 

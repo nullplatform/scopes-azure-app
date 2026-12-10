@@ -1967,3 +1967,11 @@ run "output_identity_principal_null_when_disabled" {
     error_message = "app_service_identity_principal_id should be null when identity is disabled"
   }
 }
+
+run "health_check_path_must_be_a_path" {
+  command = plan
+  variables {
+    health_check_path = "@evil.example.com/"
+  }
+  expect_failures = [var.health_check_path]
+}

@@ -126,3 +126,20 @@ run_wait() {
   assert_equal "$status" "1"
   assert_contains "$output" "Unknown HEALTH_TARGET 'canary'"
 }
+
+@test "wait_until_healthy: a health check path that is not a path is rejected before any request" {
+  for path in "@evil.example.com/" "healthz" "/a b" "/x#@evil"; do
+    : > "$CURL_CALL_LOG"
+    HEALTH_CHECK_PATH="$path" run_wait
+    assert_equal "$status" "1"
+    assert_contains "$output" "Invalid health check path"
+    assert_equal "$(wc -l < "$CURL_CALL_LOG" | tr -d ' ')" "0"
+  done
+}
+
+@test "wait_until_healthy: a path with a query string is accepted" {
+  HEALTH_CHECK_PATH="/health?probe=ready&v=1" run_wait
+
+  assert_equal "$status" "0"
+  assert_contains "$(cat "$CURL_CALL_LOG")" "https://my-app.azurewebsites.net/health?probe=ready&v=1"
+}
