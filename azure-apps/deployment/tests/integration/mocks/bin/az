@@ -1,0 +1,42 @@
+#!/bin/bash
+# az for the integration tests. The Azure mock implements neither the slot
+# swap nor the slot list, so those two are emulated on the mock's own API;
+# everything else goes to the real Azure CLI.
+
+args="$*"
+value_of() {
+  local flag="$1"
+  shift
+  while [ $# -gt 0 ]; do
+    [ "$1" = "$flag" ] && { echo "$2"; return; }
+    shift
+  done
+}
+
+site_path() {
+  echo "/subscriptions/${ARM_SUBSCRIPTION_ID}/resourceGroups/$(value_of --resource-group "$@")/providers/Microsoft.Web/sites/$(value_of --name "$@")"
+}
+
+case "$args" in
+  "webapp deployment slot list"*)
+    slot=$(curl -s "${AZURE_MOCK_ENDPOINT}$(site_path "$@")/slots/staging?api-version=2023-12-01")
+    echo "$slot" | jq -e '.properties != null' >/dev/null 2>&1 && echo "staging"
+    exit 0
+    ;;
+  "webapp deployment slot swap"*)
+    path=$(site_path "$@")
+    production=$(curl -s "${AZURE_MOCK_ENDPOINT}${path}?api-version=2023-12-01")
+    staging=$(curl -s "${AZURE_MOCK_ENDPOINT}${path}/slots/staging?api-version=2023-12-01")
+    echo "$staging" | jq -e '.properties != null' >/dev/null 2>&1 || { echo "Slot staging not found" >&2; exit 3; }
+    put() {
+      curl -s -o /dev/null -X PUT "${AZURE_MOCK_ENDPOINT}$1?api-version=2023-12-01" -H "Content-Type: application/json" -d "$2"
+    }
+    put "$path" "$(jq -c --argjson other "$staging" '.properties.siteConfig = $other.properties.siteConfig' <<<"$production")"
+    put "$path/slots/staging" "$(jq -c --argjson other "$production" '.properties.siteConfig = $other.properties.siteConfig' <<<"$staging")"
+    exit 0
+    ;;
+esac
+
+self_dir="$(cd "$(dirname "$0")" && pwd)"
+real_az=$(PATH="${PATH//$self_dir:/}" command -v az)
+exec "$real_az" "$@"

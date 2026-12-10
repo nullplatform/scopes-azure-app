@@ -29,15 +29,16 @@ resource "azurerm_linux_web_app" "main" {
     health_check_path                 = var.health_check_path != "" ? var.health_check_path : null
     health_check_eviction_time_in_min = var.health_check_path != "" ? var.health_check_eviction_time_in_min : null
 
-    # Docker configuration
-    # Uses local.effective_docker_image which preserves the current production image
-    # during blue-green deployments (when preserve_production_image is enabled)
+    # Container: the release, or what production already runs (remote_state.tf)
     application_stack {
-      docker_registry_url      = var.docker_registry_url
-      docker_image_name        = local.effective_docker_image
-      docker_registry_username = local.docker_registry_username
-      docker_registry_password = local.docker_registry_password
+      docker_registry_url      = local.production_container.registry_url
+      docker_image_name        = local.production_container.image
+      docker_registry_username = local.production_container.registry_username
+      docker_registry_password = local.production_container.registry_password
     }
+
+    container_registry_use_managed_identity       = local.production_container.identity_client_id != null
+    container_registry_managed_identity_client_id = local.production_container.identity_client_id
 
     # IP restrictions
     ip_restriction_default_action = var.ip_restriction_default_action
@@ -84,7 +85,7 @@ resource "azurerm_linux_web_app" "main" {
   # ---------------------------------------------------------------------------
   # APP SETTINGS (Environment Variables)
   # ---------------------------------------------------------------------------
-  app_settings = local.app_settings
+  app_settings = local.production_app_settings
 
   # ---------------------------------------------------------------------------
   # LOGGING
@@ -115,7 +116,7 @@ resource "azurerm_linux_web_app" "main" {
     for_each = local.identity_type != null ? [1] : []
     content {
       type         = local.identity_type
-      identity_ids = length(var.user_assigned_identity_ids) > 0 ? var.user_assigned_identity_ids : null
+      identity_ids = length(local.user_assigned_identity_ids) > 0 ? local.user_assigned_identity_ids : null
     }
   }
 

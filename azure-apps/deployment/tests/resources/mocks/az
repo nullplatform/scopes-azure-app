@@ -1,14 +1,51 @@
 #!/bin/bash
-# Mock az CLI for unit tests
-# Logs all invocations to AZ_CALL_LOG (one line per call)
-# Returns AZ_MOCK_RESPONSE file content if configured
-# Returns AZ_MOCK_EXIT_CODE (default: 0)
+# Mock az CLI for unit tests. Logs every invocation to AZ_CALL_LOG (one line
+# per call) and answers the few commands the scope reads from:
+#
+#   account show                   exit AZ_ACCOUNT_SHOW_EXIT_CODE (default 0: a session exists)
+#   group show                     AZ_GROUP_LOCATION (default eastus2; empty fails)
+#   webapp config show [--slot staging]   AZ_PRODUCTION_IMAGE / AZ_STAGING_IMAGE (linuxFxVersion)
+#   webapp deployment slot list    AZ_STAGING_SLOT (default empty: no slot)
+#
+# AZ_FAIL_ON makes every command whose arguments contain it fail with
+# AZ_FAIL_MESSAGE on stderr. Anything else prints AZ_MOCK_RESPONSE (a file) and
+# exits AZ_MOCK_EXIT_CODE.
 
 if [ -n "${AZ_CALL_LOG:-}" ]; then
   echo "$*" >> "$AZ_CALL_LOG"
 fi
 
-# Return mock response if configured
+if [ -n "${AZ_FAIL_ON:-}" ] && [[ "$*" == *"$AZ_FAIL_ON"* ]]; then
+  echo "${AZ_FAIL_MESSAGE:-mock az failure}" >&2
+  exit 1
+fi
+
+case "$*" in
+  "account show"*)
+    exit "${AZ_ACCOUNT_SHOW_EXIT_CODE:-0}"
+    ;;
+  "group show"*)
+    location="${AZ_GROUP_LOCATION-eastus2}"
+    [ -n "$location" ] || { echo "ResourceGroupNotFound" >&2; exit 3; }
+    echo "$location"
+    exit 0
+    ;;
+  "webapp deployment slot list"*)
+    echo "${AZ_STAGING_SLOT:-}"
+    exit 0
+    ;;
+  "webapp config show"*)
+    if [[ "$*" == *"--slot staging"* ]]; then
+      [ -n "${AZ_STAGING_IMAGE:-}" ] || exit 3
+      echo "$AZ_STAGING_IMAGE"
+    else
+      [ -n "${AZ_PRODUCTION_IMAGE:-}" ] || exit 3
+      echo "$AZ_PRODUCTION_IMAGE"
+    fi
+    exit 0
+    ;;
+esac
+
 if [ -n "${AZ_MOCK_RESPONSE:-}" ] && [ -f "$AZ_MOCK_RESPONSE" ]; then
   cat "$AZ_MOCK_RESPONSE"
 fi

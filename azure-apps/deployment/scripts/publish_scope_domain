@@ -1,0 +1,59 @@
+#!/bin/bash
+# =============================================================================
+# Tell nullplatform where the scope is reached.
+#
+# The custom domain when the scope has one, otherwise the hostname App Service
+# assigned (read from the apply: newer apps get a unique suffix, so it cannot
+# be derived from the name).
+#
+# A failure here does not fail the action: the scope's resources are already
+# in place and the next action sets the domain again.
+# =============================================================================
+
+set -uo pipefail
+
+if [ "${TOFU_ACTION:-apply}" != "apply" ]; then
+	# shellcheck disable=SC2317
+	return 0 2>/dev/null || exit 0
+fi
+
+scope_id=$(echo "${CONTEXT:-}" | jq -r '.scope.id // empty')
+current_domain=$(echo "${CONTEXT:-}" | jq -r '.scope.domain // empty')
+
+scope_domain="${CUSTOM_DOMAIN:-}"
+if [ -z "$scope_domain" ]; then
+	scope_domain=$(echo "${TOFU_OUTPUTS:-"{}"}" | jq -r '.app_service_default_hostname // empty')
+fi
+
+if [ -z "$scope_id" ] || [ -z "$scope_domain" ]; then
+	echo "   ⚠️  Not setting the scope domain: the apply reported no hostname"
+	# shellcheck disable=SC2317
+	return 0 2>/dev/null || exit 0
+fi
+
+if [ "$scope_domain" = "$current_domain" ]; then
+	echo "   ✅ scope_domain=$scope_domain (already set)"
+	# shellcheck disable=SC2317
+	return 0 2>/dev/null || exit 0
+fi
+
+echo "   📝 Setting scope domain to '$scope_domain'..."
+
+np_output=$(np scope patch --id "$scope_id" --body "{\"domain\":\"$scope_domain\"}" --format json 2>&1) && np_exit_code=0 || np_exit_code=$?
+
+# np prints API errors as {"error": ...} and may still exit 0.
+if [ "$np_exit_code" -ne 0 ] || echo "$np_output" | jq -e '.error? // empty' >/dev/null 2>&1; then
+	echo "   ⚠️  Could not set the scope domain"
+	echo ""
+	echo "  💡 Possible causes:"
+	echo "    • The agent's API key lacks 'Developer' permissions at this NRN level"
+	echo ""
+	echo "  📋 Error details:"
+	# shellcheck disable=SC2001
+	echo "$np_output" | sed 's/^/    /'
+	echo ""
+else
+	echo "   ✅ Scope domain set successfully"
+fi
+
+export SCOPE_DOMAIN="$scope_domain"

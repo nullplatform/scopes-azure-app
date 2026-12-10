@@ -1,29 +1,19 @@
+# Moves the percentage of traffic the deployment asks for to the staging slot.
+# No OpenTofu: traffic routing is a setting of the running app.
 include:
   - "$SERVICE_PATH/values.yaml"
-configuration:
-  ENABLE_STAGING_SLOT: true
-  PROMOTE_STAGING_TO_PRODUCTION: false
 steps:
-  - name: docker_setup
-    type: script
-    file: "$SERVICE_PATH/deployment/scripts/docker_setup"
   - name: build_context
     type: script
     file: "$SERVICE_PATH/deployment/scripts/build_context"
     output:
-      - name: TOFU_VARIABLES
-        type: environment
       - name: SCOPE_ID
         type: environment
       - name: DEPLOYMENT_ID
         type: environment
       - name: APP_NAME
         type: environment
-      - name: OUTPUT_DIR
-        type: environment
-      - name: TF_WORKING_DIR
-        type: environment
-      - name: DOCKER_IMAGE
+      - name: CONTEXT
         type: environment
   - name: setup_provider
     type: script

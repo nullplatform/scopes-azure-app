@@ -1,0 +1,133 @@
+#!/bin/bash
+# =============================================================================
+# How the scope is reached.
+#
+# network.azure_network (scope configuration):
+#   default_hostname  The hostname App Service assigns (*.azurewebsites.net)
+#   azure_dns         <application>-<scope>.<zone> in a public Azure DNS zone,
+#                     bound to the app with a managed certificate
+#
+# Optional, in both modes: VNet integration for outbound traffic.
+# =============================================================================
+
+set -euo pipefail
+
+# shellcheck source=azure-apps/utils/get_config_value
+source "$SERVICE_PATH/utils/get_config_value"
+
+echo "🔍 Validating network configuration..."
+echo ""
+
+NETWORK_LAYER=$(get_config_value \
+	--provider '.providers["scope-configurations"].network.azure_network' \
+	--env NETWORK_LAYER \
+	--default "default_hostname")
+
+ENABLE_CUSTOM_DOMAIN="false"
+DNS_ZONE_NAME=""
+DNS_ZONE_RESOURCE_GROUP=""
+CUSTOM_SUBDOMAIN=""
+CUSTOM_DOMAIN=""
+
+case "$NETWORK_LAYER" in
+default_hostname)
+	echo "   ✅ network=default_hostname"
+	;;
+
+azure_dns)
+	DNS_ZONE_NAME=$(get_config_value \
+		--provider '.providers["scope-configurations"].network.azure_dns_zone_name' \
+		--provider '.providers["cloud-providers"].networking.public_dns_zone_name' \
+		--env DNS_ZONE_NAME)
+	DNS_ZONE_RESOURCE_GROUP=$(get_config_value \
+		--provider '.providers["scope-configurations"].network.azure_dns_zone_resource_group' \
+		--provider '.providers["cloud-providers"].networking.public_dns_zone_resource_group_name' \
+		--env DNS_ZONE_RESOURCE_GROUP)
+
+	if [ -z "$DNS_ZONE_NAME" ] || [ -z "$DNS_ZONE_RESOURCE_GROUP" ]; then
+		echo "   ❌ network.azure_network is 'azure_dns' but the DNS zone is not configured"
+		echo ""
+		echo "  🔧 How to fix:"
+		echo "    Set both fields in the Azure App Service scope configuration:"
+		echo "      • network.azure_dns_zone_name"
+		echo "      • network.azure_dns_zone_resource_group"
+		echo "    Or set network.azure_network to 'default_hostname'"
+		echo ""
+		exit 1
+	fi
+
+	application_slug=$(echo "$CONTEXT" | jq -r '.application.slug')
+	scope_slug=$(echo "$CONTEXT" | jq -r '.scope.slug')
+
+	# A DNS label holds 63 characters.
+	CUSTOM_SUBDOMAIN="$application_slug-$scope_slug"
+	if [ ${#CUSTOM_SUBDOMAIN} -gt 63 ]; then
+		CUSTOM_SUBDOMAIN=$("$SERVICE_PATH/deployment/scripts/generate_resource_name" 63 "$application_slug" "$scope_slug" "$(echo "$CONTEXT" | jq -r '.scope.id')")
+	fi
+
+	ENABLE_CUSTOM_DOMAIN="true"
+	CUSTOM_DOMAIN="$CUSTOM_SUBDOMAIN.$DNS_ZONE_NAME"
+
+	echo "   ✅ network=azure_dns"
+	echo "   ✅ dns_zone=$DNS_ZONE_NAME (resource group $DNS_ZONE_RESOURCE_GROUP)"
+	echo "   ✅ domain=$CUSTOM_DOMAIN"
+	;;
+
+*)
+	echo "   ❌ Unknown network.azure_network '$NETWORK_LAYER'"
+	echo ""
+	echo "  🔧 How to fix:"
+	echo "    • Use one of: default_hostname, azure_dns"
+	echo ""
+	exit 1
+	;;
+esac
+
+ENABLE_MANAGED_CERTIFICATE=$(get_config_value \
+	--provider '.providers["scope-configurations"].network.azure_managed_certificate | select(. != null) | tostring' \
+	--env ENABLE_MANAGED_CERTIFICATE \
+	--default "true")
+
+VNET_INTEGRATION_SUBNET_ID=$(get_config_value \
+	--provider '.providers["scope-configurations"].network.azure_vnet_integration_subnet_id' \
+	--env VNET_INTEGRATION_SUBNET_ID)
+VNET_ROUTE_ALL_ENABLED=$(get_config_value \
+	--provider '.providers["scope-configurations"].network.azure_vnet_route_all | select(. != null) | tostring' \
+	--env VNET_ROUTE_ALL_ENABLED \
+	--default "false")
+
+ENABLE_VNET_INTEGRATION="false"
+if [ -n "$VNET_INTEGRATION_SUBNET_ID" ]; then
+	ENABLE_VNET_INTEGRATION="true"
+	echo "   ✅ vnet_integration=$VNET_INTEGRATION_SUBNET_ID (route_all=$VNET_ROUTE_ALL_ENABLED)"
+fi
+
+echo ""
+echo "✨ Network configured successfully"
+echo ""
+
+TOFU_VARIABLES=$(echo "${TOFU_VARIABLES:-"{}"}" | jq \
+	--argjson enable_custom_domain "$ENABLE_CUSTOM_DOMAIN" \
+	--arg dns_zone_name "$DNS_ZONE_NAME" \
+	--arg dns_zone_resource_group "$DNS_ZONE_RESOURCE_GROUP" \
+	--arg custom_subdomain "$CUSTOM_SUBDOMAIN" \
+	--argjson enable_managed_certificate "$ENABLE_MANAGED_CERTIFICATE" \
+	--argjson enable_vnet_integration "$ENABLE_VNET_INTEGRATION" \
+	--arg vnet_integration_subnet_id "$VNET_INTEGRATION_SUBNET_ID" \
+	--argjson vnet_route_all_enabled "$VNET_ROUTE_ALL_ENABLED" \
+	'. + {
+		enable_custom_domain: $enable_custom_domain,
+		enable_managed_certificate: $enable_managed_certificate,
+		enable_vnet_integration: $enable_vnet_integration,
+		vnet_route_all_enabled: $vnet_route_all_enabled
+	}
+	+ (if $enable_custom_domain then {
+		dns_zone_name: $dns_zone_name,
+		dns_zone_resource_group: $dns_zone_resource_group,
+		custom_subdomain: $custom_subdomain
+	} else {} end)
+	+ (if $enable_vnet_integration then {vnet_integration_subnet_id: $vnet_integration_subnet_id} else {} end)')
+
+export TOFU_VARIABLES
+export NETWORK_LAYER
+export CUSTOM_DOMAIN

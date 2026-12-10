@@ -1,0 +1,42 @@
+#!/bin/bash
+# =============================================================================
+# Resolve this scope's own configuration
+#
+# Every scope type in an account shares the scope-configurations category, and
+# an action context carries a single configuration for it: the one that
+# resolves closest in the NRN hierarchy. Two scope types configured at the same
+# level tie, and the winner is arbitrary: an App Service scope can end up
+# reading the static-files configuration. Ask for ours by its specification
+# instead.
+#
+# Usage (sourced):
+#   resolve_scope_configuration <scope_nrn> [<dimensions as key:value,key:value>]
+# Prints the configuration attributes as compact JSON, or nothing when the
+# scope has none.
+# =============================================================================
+
+SCOPE_CONFIGURATION_SLUG="${SCOPE_CONFIGURATION_SLUG:-azure-app-service}"
+
+resolve_scope_configuration() {
+	local nrn="${1:-}" dims="${2:-}" spec_id
+	[ -n "$nrn" ] || return 1
+
+	spec_id=$(np provider specification list --nrn "$nrn" --format json 2>/dev/null |
+		jq -r --arg slug "$SCOPE_CONFIGURATION_SLUG" '[.results[]? | select(.slug == $slug)] | first | .id // empty')
+	[ -n "$spec_id" ] || return 1
+
+	# Match the scope's own dimensions (e.g. environment:test) so a same-level
+	# configuration of another dimension value does not tie with ours.
+	local -a dims_args=()
+	[ -n "$dims" ] && dims_args=(--dimensions "$dims")
+
+	# Deepest NRN wins, which is how the platform resolves providers.
+	np provider list --nrn "$nrn" --categories scope-configurations --show-ascendants \
+		${dims_args[@]+"${dims_args[@]}"} --format json 2>/dev/null |
+		jq -c --arg spec "$spec_id" '
+			[.results[]? | select(.specification_id == $spec)]
+			| sort_by(.nrn | split(":") | length)
+			| last
+			| .attributes // empty
+		'
+}

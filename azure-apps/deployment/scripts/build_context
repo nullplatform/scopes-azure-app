@@ -1,153 +1,222 @@
 #!/bin/bash
+# =============================================================================
+# Build the context of a scope or deployment action
+#
+# Reads the scope's capabilities (what the developer chose) and the scope
+# configuration (what the platform team chose) and turns them into the
+# variables of deployment/modules. Later steps add the Azure provider, the
+# image and the network to TOFU_VARIABLES.
+#
+# Workflow configuration read here:
+#   ENABLE_STAGING_SLOT         Create the staging slot (blue-green)
+#   PRESERVE_PRODUCTION_IMAGE   Production keeps its image and app settings
+# =============================================================================
+
 set -euo pipefail
 
-# Extract scope information from context
+# shellcheck source=azure-apps/utils/get_config_value
+source "$SERVICE_PATH/utils/get_config_value"
+# shellcheck source=azure-apps/utils/scope_configuration
+source "$SERVICE_PATH/utils/scope_configuration"
+
 SCOPE_ID=$(echo "$CONTEXT" | jq -r '.scope.id')
-DEPLOYMENT_ID=$(echo "$CONTEXT" | jq -r '.deployment.id')
+DEPLOYMENT_ID=$(echo "$CONTEXT" | jq -r '.deployment.id // empty')
+SCOPE_NRN=$(echo "$CONTEXT" | jq -r '.scope.nrn // empty')
 
-# Extract NRN components
-eval "$(echo "$CONTEXT" | jq -r '.scope.nrn | "
-export ORGANIZATION_ID=\(capture("organization=(?<id>\\d+)").id)
-export ACCOUNT_ID=\(capture("account=(?<id>\\d+)").id)
-export NAMESPACE_ID=\(capture("namespace=(?<id>\\d+)").id)
-export APPLICATION_ID=\(capture("application=(?<id>\\d+)").id)
-"')"
-
-# Extract slugs for naming
 NAMESPACE_SLUG=$(echo "$CONTEXT" | jq -r '.namespace.slug')
 APPLICATION_SLUG=$(echo "$CONTEXT" | jq -r '.application.slug')
 SCOPE_SLUG=$(echo "$CONTEXT" | jq -r '.scope.slug')
 
-# Generate App Service name (must be globally unique)
-# Format: {namespace}-{application}-{scope}-{scope_id}
-# Intelligent trimming: always keep scope_id, remove full segments from left
+# -----------------------------------------------------------------------------
+# This scope's own configuration, put back in the context so every later step
+# reads it from there.
+# -----------------------------------------------------------------------------
+scope_dimensions=$(echo "$CONTEXT" | jq -r '.scope.dimensions // {} | to_entries | map("\(.key):\(.value)") | join(",")')
+scope_configuration=$(resolve_scope_configuration "$SCOPE_NRN" "$scope_dimensions" || true)
+if [ -n "$scope_configuration" ] && [ "$scope_configuration" != "null" ]; then
+	CONTEXT=$(echo "$CONTEXT" | jq -c --argjson configuration "$scope_configuration" \
+		'.providers["scope-configurations"] = $configuration')
+	export CONTEXT
+fi
+
+# -----------------------------------------------------------------------------
+# Names
+# -----------------------------------------------------------------------------
+# The App Service name is part of its hostname, so it is globally unique and at
+# most 60 characters. The scope id is always kept; segments are dropped from
+# the left when the name does not fit.
 AZURE_APP_SERVICE_NAME_MAX_LENGTH=60
 APP_NAME=$("$SERVICE_PATH/deployment/scripts/generate_resource_name" "$AZURE_APP_SERVICE_NAME_MAX_LENGTH" "$NAMESPACE_SLUG" "$APPLICATION_SLUG" "$SCOPE_SLUG" "$SCOPE_ID")
 
-# Extract scope capabilities (required fields from service-spec have no defaults)
-MEMORY=$(echo "$CONTEXT" | jq -r '.scope.capabilities.memory')
-SKU_NAME=$("$SERVICE_PATH/deployment/scripts/get_sku_from_memory" "$MEMORY")
-WEBSOCKETS_ENABLED=$(echo "$CONTEXT" | jq -r '.scope.capabilities.websockets_enabled')
-SCALING_TYPE=$(echo "$CONTEXT" | jq -r '.scope.capabilities.scaling_type')
-FIXED_INSTANCES=$(echo "$CONTEXT" | jq -r '.scope.capabilities.fixed_instances')
+STATE_KEY="nullplatform/scopes/azure-apps/$NAMESPACE_SLUG/$APPLICATION_SLUG/$SCOPE_SLUG-$SCOPE_ID"
 
-# Blue-green deployment settings from context
-# enable_staging_slot: enabled via ENABLE_STAGING_SLOT env var (set by workflow)
-# staging_traffic_percent: read from deployment strategy_data (can be overridden by env var)
-# promote_staging_to_production: enabled via PROMOTE_STAGING_TO_PRODUCTION env var (set by finalize workflow)
-# preserve_production_image: enabled via PRESERVE_PRODUCTION_IMAGE env var (for blue-green to keep current prod image)
-ENABLE_STAGING_SLOT="${ENABLE_STAGING_SLOT:-false}"
-STAGING_TRAFFIC_PERCENT="${STAGING_TRAFFIC_PERCENT:-$(echo "$CONTEXT" | jq -r '.deployment.strategy_data.desired_switched_traffic // 0')}"
-PROMOTE_STAGING_TO_PRODUCTION="${PROMOTE_STAGING_TO_PRODUCTION:-false}"
-PRESERVE_PRODUCTION_IMAGE="${PRESERVE_PRODUCTION_IMAGE:-false}"
+# -----------------------------------------------------------------------------
+# Capabilities (the developer's choices). A scope created through the API can
+# omit any of them, so each has the default of the service specification.
+# -----------------------------------------------------------------------------
+MEMORY=$(echo "$CONTEXT" | jq -r '.scope.capabilities.memory // 2')
+SKU_OVERRIDES=$(echo "$CONTEXT" | jq -c '.providers["scope-configurations"].runtime.sku_by_memory // {}')
+SKU_NAME=$("$SERVICE_PATH/deployment/scripts/get_sku_from_memory" "$MEMORY" "$SKU_OVERRIDES")
 
-# State key for remote state lookup (used by preserve_production_image in azure_setup)
-STATE_KEY="azure-apps/${SCOPE_ID}/terraform.tfstate"
+WEBSOCKETS_ENABLED=$(echo "$CONTEXT" | jq -r '.scope.capabilities.websockets_enabled // false')
+SCALING_TYPE=$(echo "$CONTEXT" | jq -r '.scope.capabilities.scaling_type // "fixed"')
+FIXED_INSTANCES=$(echo "$CONTEXT" | jq -r '.scope.capabilities.fixed_instances // 1')
 
-# Managed identity settings (required for Azure RBAC integration, e.g., Cosmos DB)
-ENABLE_SYSTEM_IDENTITY="${ENABLE_SYSTEM_IDENTITY:-true}"
+AUTOSCALING_MIN=$(echo "$CONTEXT" | jq -r '.scope.capabilities.autoscaling.min_instances // 1')
+AUTOSCALING_MAX=$(echo "$CONTEXT" | jq -r '.scope.capabilities.autoscaling.max_instances // 10')
+AUTOSCALING_CPU_THRESHOLD=$(echo "$CONTEXT" | jq -r '.scope.capabilities.autoscaling.target_cpu_utilization // 70')
+AUTOSCALING_MEMORY_ENABLED=$(echo "$CONTEXT" | jq -r '.scope.capabilities.autoscaling.target_memory_enabled // false')
+AUTOSCALING_MEMORY_THRESHOLD=$(echo "$CONTEXT" | jq -r '.scope.capabilities.autoscaling.target_memory_utilization // 75')
 
-# Extract autoscaling settings (no defaults - if not set, autoscaling is disabled)
-AUTOSCALING_MIN=$(echo "$CONTEXT" | jq -r '.scope.capabilities.autoscaling.min_instances')
-AUTOSCALING_MAX=$(echo "$CONTEXT" | jq -r '.scope.capabilities.autoscaling.max_instances')
-AUTOSCALING_CPU_THRESHOLD=$(echo "$CONTEXT" | jq -r '.scope.capabilities.autoscaling.target_cpu_utilization')
-AUTOSCALING_MEMORY_THRESHOLD=$(echo "$CONTEXT" | jq -r '.scope.capabilities.autoscaling.target_memory_utilization')
+# An empty path turns the health check off.
+HEALTH_CHECK_PATH=$(echo "$CONTEXT" | jq -r '.scope.capabilities.health_check.path // ""')
+HEALTH_CHECK_EVICTION_TIME=$(echo "$CONTEXT" | jq -r '.scope.capabilities.health_check.eviction_time_in_min // 2')
 
-# Extract health check settings (no default for path - if not set, health check is disabled in Terraform)
-HEALTH_CHECK_PATH=$(echo "$CONTEXT" | jq -r '.scope.capabilities.health_check.path')
-HEALTH_CHECK_EVICTION_TIME=$(echo "$CONTEXT" | jq -r '.scope.capabilities.health_check.eviction_time_in_min // 1')
-
-# Determine if autoscaling should be enabled
 ENABLE_AUTOSCALING="false"
 if [ "$SCALING_TYPE" = "auto" ]; then
-    ENABLE_AUTOSCALING="true"
+	ENABLE_AUTOSCALING="true"
 fi
 
-# Extract parameters/environment variables
-PARAMETER_JSON=$(echo "$CONTEXT" | jq '[(.parameters.results // [])[] | {(.variable): .values[0].value}] | add // []')
+# -----------------------------------------------------------------------------
+# Platform configuration: scope configuration > environment > default
+# -----------------------------------------------------------------------------
+ALWAYS_ON=$(get_config_value \
+	--provider '.providers["scope-configurations"].runtime.always_on | select(. != null) | tostring' \
+	--env ALWAYS_ON --default "true")
+ENABLE_SYSTEM_IDENTITY=$(get_config_value \
+	--provider '.providers["scope-configurations"].runtime.system_identity | select(. != null) | tostring' \
+	--env ENABLE_SYSTEM_IDENTITY --default "true")
+USER_ASSIGNED_IDENTITY_IDS=$(echo "$CONTEXT" | jq -c '.providers["scope-configurations"].runtime.user_assigned_identity_ids // []')
 
-# Set output directory
+ENABLE_APPLICATION_INSIGHTS=$(get_config_value \
+	--provider '.providers["scope-configurations"].observability.application_insights | select(. != null) | tostring' \
+	--env ENABLE_APPLICATION_INSIGHTS --default "false")
+ENABLE_DIAGNOSTIC_SETTINGS=$(get_config_value \
+	--provider '.providers["scope-configurations"].observability.diagnostic_settings | select(. != null) | tostring' \
+	--env ENABLE_DIAGNOSTIC_SETTINGS --default "false")
+LOG_ANALYTICS_RETENTION_DAYS=$(get_config_value \
+	--provider '.providers["scope-configurations"].observability.log_analytics_retention_days' \
+	--env LOG_ANALYTICS_RETENTION_DAYS --default "30")
+ENABLE_ALERTS=$(get_config_value \
+	--provider '.providers["scope-configurations"].observability.alerts | select(. != null) | tostring' \
+	--env ENABLE_ALERTS --default "false")
+ALERT_EMAIL_RECIPIENTS=$(echo "$CONTEXT" | jq -c '.providers["scope-configurations"].observability.alert_email_recipients // []')
+
+# -----------------------------------------------------------------------------
+# Lifecycle flags, set by each workflow
+# -----------------------------------------------------------------------------
+ENABLE_STAGING_SLOT="${ENABLE_STAGING_SLOT:-false}"
+PRESERVE_PRODUCTION_IMAGE="${PRESERVE_PRODUCTION_IMAGE:-false}"
+
+# Application parameters become app settings.
+PARAMETER_JSON=$(echo "$CONTEXT" | jq -c '[(.parameters.results // [])[] | {(.variable): (.values[0].value // "" | tostring)}] | add // {}')
+
+# Tags. No deployment id: a tag that changes on every deployment would update
+# every resource of the scope each time.
+RESOURCE_TAGS_JSON=$(echo "$CONTEXT" | jq -c '{
+	nullplatform: "true",
+	account: (.account.slug // ""),
+	account_id: (.account.id // "" | tostring),
+	namespace: (.namespace.slug // ""),
+	namespace_id: (.namespace.id // "" | tostring),
+	application: (.application.slug // ""),
+	application_id: (.application.id // "" | tostring),
+	scope: (.scope.slug // ""),
+	scope_id: (.scope.id // "" | tostring)
+}')
+
 OUTPUT_DIR="$SERVICE_PATH/output/$SCOPE_ID"
 if [ -n "${NP_OUTPUT_DIR:-}" ]; then
-    OUTPUT_DIR="$NP_OUTPUT_DIR/output/$SCOPE_ID"
+	OUTPUT_DIR="$NP_OUTPUT_DIR/output/$SCOPE_ID"
 fi
-mkdir -p "$OUTPUT_DIR"
-
-# Set Terraform working directory
 TF_WORKING_DIR="$OUTPUT_DIR/terraform"
 mkdir -p "$TF_WORKING_DIR"
 
-# Build TOFU_VARIABLES JSON with all terraform configuration
-# Note: Only include variables that exist in the terraform module's variables.tf
+# Only variables declared in deployment/modules/variables.tf.
 TOFU_VARIABLES=$(jq -n \
-    --arg app_name "$APP_NAME" \
-    --arg docker_image "$DOCKER_IMAGE" \
-    --arg docker_registry_url "${DOCKER_REGISTRY_URL:-https://index.docker.io}" \
-    --arg docker_registry_username "${DOCKER_REGISTRY_USERNAME:-}" \
-    --arg docker_registry_password "${DOCKER_REGISTRY_PASSWORD:-}" \
-    --arg sku_name "$SKU_NAME" \
-    --argjson websockets_enabled "$WEBSOCKETS_ENABLED" \
-    --arg health_check_path "$HEALTH_CHECK_PATH" \
-    --argjson health_check_eviction_time_in_min "$HEALTH_CHECK_EVICTION_TIME" \
-    --argjson enable_staging_slot "$ENABLE_STAGING_SLOT" \
-    --argjson staging_traffic_percent "$STAGING_TRAFFIC_PERCENT" \
-    --argjson promote_staging_to_production "$PROMOTE_STAGING_TO_PRODUCTION" \
-    --argjson preserve_production_image "$PRESERVE_PRODUCTION_IMAGE" \
-    --arg state_key "$STATE_KEY" \
-    --argjson enable_system_identity "$ENABLE_SYSTEM_IDENTITY" \
-    --argjson enable_autoscaling "$ENABLE_AUTOSCALING" \
-    --argjson autoscale_min_instances "$AUTOSCALING_MIN" \
-    --argjson autoscale_max_instances "$AUTOSCALING_MAX" \
-    --argjson autoscale_default_instances "$FIXED_INSTANCES" \
-    --argjson cpu_scale_out_threshold "$AUTOSCALING_CPU_THRESHOLD" \
-    --argjson memory_scale_out_threshold "$AUTOSCALING_MEMORY_THRESHOLD" \
-    --argjson parameter_json "$PARAMETER_JSON" \
-    --argjson https_only "${HTTPS_ONLY:-true}" \
-    --arg minimum_tls_version "${MINIMUM_TLS_VERSION:-1.2}" \
-    --arg ftps_state "${FTPS_STATE:-Disabled}" \
-    --argjson client_affinity_enabled "${CLIENT_AFFINITY_ENABLED:-false}" \
-    --argjson enable_logging "${ENABLE_LOGGING:-true}" \
-    --arg application_logs_level "${APPLICATION_LOGS_LEVEL:-Information}" \
-    --argjson http_logs_retention_days "${HTTP_LOGS_RETENTION_DAYS:-7}" \
-    '{
-        app_name: $app_name,
-        docker_image: $docker_image,
-        docker_registry_url: $docker_registry_url,
-        docker_registry_username: $docker_registry_username,
-        docker_registry_password: $docker_registry_password,
-        sku_name: $sku_name,
-        websockets_enabled: $websockets_enabled,
-        health_check_path: $health_check_path,
-        health_check_eviction_time_in_min: $health_check_eviction_time_in_min,
-        enable_staging_slot: $enable_staging_slot,
-        staging_traffic_percent: $staging_traffic_percent,
-        promote_staging_to_production: $promote_staging_to_production,
-        preserve_production_image: $preserve_production_image,
-        state_key: $state_key,
-        enable_system_identity: $enable_system_identity,
-        enable_autoscaling: $enable_autoscaling,
-        autoscale_min_instances: $autoscale_min_instances,
-        autoscale_max_instances: $autoscale_max_instances,
-        autoscale_default_instances: $autoscale_default_instances,
-        cpu_scale_out_threshold: $cpu_scale_out_threshold,
-        memory_scale_out_threshold: $memory_scale_out_threshold,
-        parameter_json: ($parameter_json | tojson),
-        https_only: $https_only,
-        minimum_tls_version: $minimum_tls_version,
-        ftps_state: $ftps_state,
-        client_affinity_enabled: $client_affinity_enabled,
-        enable_logging: $enable_logging,
-        application_logs_level: $application_logs_level,
-        http_logs_retention_days: $http_logs_retention_days
-    }')
+	--arg app_name "$APP_NAME" \
+	--arg sku_name "$SKU_NAME" \
+	--argjson instance_count "$FIXED_INSTANCES" \
+	--argjson websockets_enabled "$WEBSOCKETS_ENABLED" \
+	--arg health_check_path "$HEALTH_CHECK_PATH" \
+	--argjson health_check_eviction_time_in_min "$HEALTH_CHECK_EVICTION_TIME" \
+	--argjson enable_staging_slot "$ENABLE_STAGING_SLOT" \
+	--argjson preserve_production_image "$PRESERVE_PRODUCTION_IMAGE" \
+	--arg state_key "$STATE_KEY" \
+	--argjson always_on "$ALWAYS_ON" \
+	--argjson enable_system_identity "$ENABLE_SYSTEM_IDENTITY" \
+	--argjson user_assigned_identity_ids "$USER_ASSIGNED_IDENTITY_IDS" \
+	--argjson enable_autoscaling "$ENABLE_AUTOSCALING" \
+	--argjson autoscale_min_instances "$AUTOSCALING_MIN" \
+	--argjson autoscale_max_instances "$AUTOSCALING_MAX" \
+	--argjson cpu_scale_out_threshold "$AUTOSCALING_CPU_THRESHOLD" \
+	--argjson enable_memory_autoscaling "$AUTOSCALING_MEMORY_ENABLED" \
+	--argjson memory_scale_out_threshold "$AUTOSCALING_MEMORY_THRESHOLD" \
+	--argjson parameter_json "$PARAMETER_JSON" \
+	--argjson resource_tags "$RESOURCE_TAGS_JSON" \
+	--argjson https_only "${HTTPS_ONLY:-true}" \
+	--arg minimum_tls_version "${MINIMUM_TLS_VERSION:-1.2}" \
+	--arg ftps_state "${FTPS_STATE:-Disabled}" \
+	--argjson client_affinity_enabled "${CLIENT_AFFINITY_ENABLED:-false}" \
+	--argjson enable_logging "${ENABLE_LOGGING:-true}" \
+	--arg application_logs_level "${APPLICATION_LOGS_LEVEL:-Information}" \
+	--argjson http_logs_retention_days "${HTTP_LOGS_RETENTION_DAYS:-7}" \
+	--argjson enable_application_insights "$ENABLE_APPLICATION_INSIGHTS" \
+	--argjson enable_diagnostic_settings "$ENABLE_DIAGNOSTIC_SETTINGS" \
+	--argjson log_analytics_retention_days "$LOG_ANALYTICS_RETENTION_DAYS" \
+	--argjson enable_alerts "$ENABLE_ALERTS" \
+	--argjson alert_email_recipients "$ALERT_EMAIL_RECIPIENTS" \
+	'{
+		app_name: $app_name,
+		sku_name: $sku_name,
+		instance_count: $instance_count,
+		websockets_enabled: $websockets_enabled,
+		health_check_path: $health_check_path,
+		health_check_eviction_time_in_min: $health_check_eviction_time_in_min,
+		enable_staging_slot: $enable_staging_slot,
+		preserve_production_image: $preserve_production_image,
+		state_key: $state_key,
+		always_on: $always_on,
+		enable_system_identity: $enable_system_identity,
+		user_assigned_identity_ids: $user_assigned_identity_ids,
+		enable_autoscaling: $enable_autoscaling,
+		autoscale_min_instances: $autoscale_min_instances,
+		autoscale_max_instances: $autoscale_max_instances,
+		cpu_scale_out_threshold: $cpu_scale_out_threshold,
+		enable_memory_autoscaling: $enable_memory_autoscaling,
+		memory_scale_out_threshold: $memory_scale_out_threshold,
+		parameter_json: ($parameter_json | tojson),
+		resource_tags: $resource_tags,
+		https_only: $https_only,
+		minimum_tls_version: $minimum_tls_version,
+		ftps_state: $ftps_state,
+		client_affinity_enabled: $client_affinity_enabled,
+		enable_logging: $enable_logging,
+		application_logs_level: $application_logs_level,
+		http_logs_retention_days: $http_logs_retention_days,
+		enable_application_insights: $enable_application_insights,
+		enable_diagnostic_settings: $enable_diagnostic_settings,
+		log_analytics_retention_days: $log_analytics_retention_days,
+		enable_alerts: $enable_alerts,
+		alert_email_recipients: $alert_email_recipients
+	}')
 
-# Export all variables
+echo "   ✅ app_name=$APP_NAME"
+echo "   ✅ sku=$SKU_NAME (memory=${MEMORY}GB)"
+if [ "$ENABLE_AUTOSCALING" = "true" ]; then
+	echo "   ✅ instances=$AUTOSCALING_MIN-$AUTOSCALING_MAX (autoscaling)"
+else
+	echo "   ✅ instances=$FIXED_INSTANCES (fixed)"
+fi
+echo "   ✅ staging_slot=$ENABLE_STAGING_SLOT preserve_production=$PRESERVE_PRODUCTION_IMAGE"
+
 export SCOPE_ID
 export DEPLOYMENT_ID
+export SCOPE_NRN
 export APP_NAME
-export DOCKER_IMAGE
+export STATE_KEY
+export HEALTH_CHECK_PATH
 export OUTPUT_DIR
 export TF_WORKING_DIR
 export TOFU_VARIABLES
 export CONTEXT
-export STATE_KEY

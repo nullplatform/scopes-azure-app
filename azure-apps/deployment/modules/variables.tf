@@ -27,6 +27,13 @@ variable "parameter_json" {
   description = "JSON object with environment variables for the application"
   type        = string
   default     = "{}"
+  sensitive   = true
+}
+
+variable "container_port" {
+  description = "Port the container listens on (WEBSITES_PORT). Null leaves the detection to App Service."
+  type        = number
+  default     = null
 }
 
 # =============================================================================
@@ -40,9 +47,15 @@ variable "service_plan_name" {
 }
 
 variable "sku_name" {
-  description = "SKU for the App Service Plan (B1, B2, B3, S1, S2, S3, P1v2, P2v2, P3v2, P1v3, P2v3, P3v3)"
+  description = "SKU for the App Service Plan. Deployment slots and autoscale need Standard or higher (S1, S2, S3, P0v3, P1v3, P2v3, P3v3, ...)."
   type        = string
   default     = "S1"
+}
+
+variable "instance_count" {
+  description = "Number of instances when autoscaling is off."
+  type        = number
+  default     = 1
 }
 
 variable "os_type" {
@@ -96,6 +109,18 @@ variable "docker_registry_password" {
   type        = string
   default     = ""
   sensitive   = true
+}
+
+variable "registry_identity_id" {
+  description = "Resource id of a user-assigned identity with AcrPull on the registry. With registry_identity_client_id, the app pulls with it instead of credentials."
+  type        = string
+  default     = ""
+}
+
+variable "registry_identity_client_id" {
+  description = "Client id of registry_identity_id."
+  type        = string
+  default     = ""
 }
 
 # =============================================================================
@@ -173,7 +198,7 @@ variable "enable_staging_slot" {
 }
 
 variable "preserve_production_image" {
-  description = "When true, keeps the current production docker image and deploys the new image only to staging. Used for blue-green deployments."
+  description = "When true, production keeps the image, registry and app settings of the last apply, and the release only reaches the staging slot (if enabled). Used by blue-green deployments, rollbacks and scope updates."
   type        = bool
   default     = false
 }
@@ -186,23 +211,6 @@ variable "staging_slot_name" {
 
 variable "staging_slot_always_on" {
   description = "Keep the staging slot always loaded"
-  type        = bool
-  default     = false
-}
-
-variable "staging_traffic_percent" {
-  description = "Percentage of traffic to route to staging slot (0-100). Used for gradual traffic shifting during blue-green deployments."
-  type        = number
-  default     = 0
-
-  validation {
-    condition     = var.staging_traffic_percent >= 0 && var.staging_traffic_percent <= 100
-    error_message = "staging_traffic_percent must be between 0 and 100"
-  }
-}
-
-variable "promote_staging_to_production" {
-  description = "When true, performs a slot swap promoting staging to production. After swap, the previous production becomes staging."
   type        = bool
   default     = false
 }
@@ -337,12 +345,6 @@ variable "autoscale_max_instances" {
   default     = 10
 }
 
-variable "autoscale_default_instances" {
-  description = "Default number of instances"
-  type        = number
-  default     = 2
-}
-
 variable "cpu_scale_out_threshold" {
   description = "CPU percentage to trigger scale out"
   type        = number
@@ -353,6 +355,12 @@ variable "cpu_scale_in_threshold" {
   description = "CPU percentage to trigger scale in"
   type        = number
   default     = 30
+}
+
+variable "enable_memory_autoscaling" {
+  description = "Also scale on memory, with memory_scale_out_threshold and memory_scale_in_threshold."
+  type        = bool
+  default     = false
 }
 
 variable "memory_scale_out_threshold" {
@@ -559,4 +567,10 @@ variable "state_key" {
   description = "State file key/path in the backend storage"
   type        = string
   default     = ""
+}
+
+variable "backend_use_azuread_auth" {
+  description = "Read the state with the agent identity (true) or with the storage account key (false). Must match the backend configuration."
+  type        = bool
+  default     = true
 }

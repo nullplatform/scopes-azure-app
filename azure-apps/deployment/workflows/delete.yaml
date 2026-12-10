@@ -1,5 +1,14 @@
+# Deletes a deployment. The scope owns the App Service, so nothing is
+# destroyed: production goes back to the placeholder only if it still runs
+# this deployment (see deployment/scripts/resolve_delete_action).
 include:
   - "$SERVICE_PATH/deployment/workflows/initial.yaml"
 configuration:
-  TOFU_ACTION: "destroy"
+  IMAGE_SOURCE: "placeholder"
   ENABLE_STAGING_SLOT: false
+  HEALTH_TARGET: "none"
+steps:
+  - name: resolve_delete_action
+    type: script
+    file: "$SERVICE_PATH/deployment/scripts/resolve_delete_action"
+    before: tofu

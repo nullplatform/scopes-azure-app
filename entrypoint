@@ -1,82 +1,61 @@
 #!/bin/bash
+# Called by the agent on every action: entrypoint --service-path=<scope dir> [--overrides-path=<dir>]...
+set -euo pipefail
 
-# Check if NP_ACTION_CONTEXT is set
-if [ -z "$NP_ACTION_CONTEXT" ]; then
-  echo "NP_ACTION_CONTEXT is not set. Exiting."
+if [ -z "${NP_ACTION_CONTEXT:-}" ]; then
+  echo "NP_ACTION_CONTEXT is not set. Exiting." >&2
   exit 1
 fi
 
-CLEAN_CONTEXT=$(echo "$NP_ACTION_CONTEXT" | sed "s/^'//;s/'$//")
+# The agent passes NP_API_KEY; the np CLI reads NULLPLATFORM_API_KEY.
+if [ -n "${NP_API_KEY:-}" ] && [ -z "${NULLPLATFORM_API_KEY:-}" ]; then
+  export NULLPLATFORM_API_KEY="$NP_API_KEY"
+fi
 
-export NP_ACTION_CONTEXT="$CLEAN_CONTEXT"
-
-# Parse the JSON properly - remove the extra quotes
-export CONTEXT=$(echo "$CLEAN_CONTEXT" | jq '.notification')
-
-export SCOPE_ID=$(echo "$CONTEXT" | jq -r '.parameters.scope_id // .tags.scope_id // .arguments.scope_id')
-
-# If the action has no scope_id update the original context so we can use the np service workflow build-context command
-export CONTEXT=$(echo "$CONTEXT" | jq --arg scope_id "$SCOPE_ID" '.parameters.scope_id = $scope_id')
-export NP_ACTION_CONTEXT=$(echo "$NP_ACTION_CONTEXT" | jq --arg scope_id "$SCOPE_ID" '.notification.parameters.scope_id = $scope_id')
-
-export DEPLOYMENT_ID=$(echo $CONTEXT | jq -r '.parameters.deployment_id // "null"')
-export SERVICE_ACTION=$(echo $CONTEXT | jq -r '.slug')
-export SERVICE_ACTION_TYPE=$(echo $CONTEXT | jq -r '.type')
-export NOTIFICATION_ACTION=$(echo $CONTEXT | jq -r '.action')
-
-export WORKING_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
+WORKING_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICE_PATH=""
 OVERRIDES_PATH=""
-DEPLOYMENT_TEMPLATE_PATH=""
-BLUE_GREEN_INGRESS_TEMPLATE_PATH=""
-INITIAL_INGRESS_TEMPLATE_PATH=""
-
 for arg in "$@"; do
-  case $arg in
-    --service-path=*)
-      SERVICE_PATH="${arg#*=}"
-      ;;
-    --overrides-path=*)
-      OVERRIDE_VALUE="${arg#*=}"
-      IFS=',' read -ra SPLIT_PATHS <<< "$OVERRIDE_VALUE"
-      for path in "${SPLIT_PATHS[@]}"; do
-        path=$(echo "$path" | xargs)
-        OVERRIDES_PATHS+=("$path")
-      done
-      ;;
-    *)
-      echo "Unknown argument: $arg"
-      exit 1
-      ;;
+  case "$arg" in
+    --service-path=*) SERVICE_PATH="${arg#*=}" ;;
+    --overrides-path=*) OVERRIDES_PATH="${OVERRIDES_PATH:+$OVERRIDES_PATH,}${arg#*=}" ;;
+    *) echo "Unknown argument: $arg" >&2; exit 1 ;;
   esac
 done
-
-if [[ ${#OVERRIDES_PATHS[@]} -gt 0 ]]; then
-  OVERRIDES_PATH=$(IFS=','; echo "${OVERRIDES_PATHS[*]}")
+if [ -z "$SERVICE_PATH" ]; then
+  echo "--service-path is required (the scope directory, e.g. /app/pkg/azure-apps)" >&2
+  exit 1
 fi
 
+NP_ACTION_CONTEXT=$(echo "$NP_ACTION_CONTEXT" | sed "s/^'//;s/'$//")
+CONTEXT=$(echo "$NP_ACTION_CONTEXT" | jq '.notification')
+SCOPE_ID=$(echo "$CONTEXT" | jq -r '.parameters.scope_id // .tags.scope_id // .arguments.scope_id // empty | if type == "array" then .[0] else . end')
+DEPLOYMENT_ID=$(echo "$CONTEXT" | jq -r '.parameters.deployment_id // empty')
+SERVICE_ACTION=$(echo "$CONTEXT" | jq -r '.slug // empty')
+SERVICE_ACTION_TYPE=$(echo "$CONTEXT" | jq -r '.type // empty')
+NOTIFICATION_ACTION=$(echo "$CONTEXT" | jq -r '.action // empty')
+export NP_ACTION_CONTEXT CONTEXT SCOPE_ID DEPLOYMENT_ID SERVICE_ACTION SERVICE_ACTION_TYPE \
+  NOTIFICATION_ACTION WORKING_DIRECTORY SERVICE_PATH OVERRIDES_PATH
 
-export SERVICE_PATH
-export OVERRIDES_PATH
-
-# export util functions
-source "$WORKING_DIRECTORY/utils"
-
-if [[ "$NOTIFICATION_ACTION" == "log:read" ]]; then
-  source "$WORKING_DIRECTORY/service/log/entrypoint"
-elif [[ "$NOTIFICATION_ACTION" =~ ^parameter: ]]; then
-  source "$WORKING_DIRECTORY/service/parameter/entrypoint"
-elif [[ "$NOTIFICATION_ACTION" =~ ^metric: ]]; then
-  source "$WORKING_DIRECTORY/service/metric/entrypoint"
-elif [[ "$NOTIFICATION_ACTION" == "instance:data" ]]; then
-  source "$WORKING_DIRECTORY/service/instance/entrypoint"
-elif [[ "$DEPLOYMENT_ID" != "null" && -n "$DEPLOYMENT_ID" ]]; then
-  echo "Notification action: $NOTIFICATION_ACTION"
-
-  np service-action exec --live-output --live-report --script="$WORKING_DIRECTORY/service/deployment/entrypoint"
-else
-  echo "Notification action: $NOTIFICATION_ACTION"
-
-  np service-action exec --live-output --live-report --script="$WORKING_DIRECTORY/service/scope/entrypoint"
+# Telemetry answers JSON on stdout (nothing else may reach it), and only for a
+# telemetry request: a service action (it has a slug) always goes to its
+# handler below, whatever its .action says.
+if [ -z "$SERVICE_ACTION" ]; then
+  case "$NOTIFICATION_ACTION" in
+    instance:data) exec "$WORKING_DIRECTORY/service/telemetry/entrypoint" instance list ;;
+    log:read) exec "$WORKING_DIRECTORY/service/telemetry/entrypoint" log log ;;
+    metric:list) exec "$WORKING_DIRECTORY/service/telemetry/entrypoint" metric list ;;
+    metric:*) exec "$WORKING_DIRECTORY/service/telemetry/entrypoint" metric metric ;;
+  esac
 fi
+case "$NOTIFICATION_ACTION" in
+  # Parameters live in the platform and reach the app as app settings on each
+  # deployment. Failing beats acknowledging a secret this scope never stored.
+  parameter:*) echo "This scope does not store parameters ($NOTIFICATION_ACTION)" >&2; exit 1 ;;
+esac
+
+handler="scope"
+[ -n "$DEPLOYMENT_ID" ] && handler="deployment"
+
+echo "Notification action=$NOTIFICATION_ACTION slug=$SERVICE_ACTION scope=$SCOPE_ID deployment=${DEPLOYMENT_ID:-none}"
+np service-action exec --live-output --live-report --script="$WORKING_DIRECTORY/service/$handler/entrypoint"

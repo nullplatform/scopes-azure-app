@@ -1,28 +1,41 @@
 #!/bin/bash
-# Mock np CLI for unit tests
-# Routes responses based on subcommand
+# Mock np CLI for unit tests. Routes responses on the subcommand and logs every
+# invocation to NP_CALL_LOG (one line per call).
 
 if [ -n "${NP_CALL_LOG:-}" ]; then
   echo "$*" >> "$NP_CALL_LOG"
 fi
+
+MOCK_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 case "$1 $2" in
   "scope read")
     if [ -f "${NP_SCOPE_RESPONSE:-}" ]; then
       cat "$NP_SCOPE_RESPONSE"
     else
-      # Default response with active_deployment
       echo '{"id":7,"slug":"development-tools","name":"Development tools","active_deployment":8}'
     fi
     ;;
-  "application read")
-    [ -f "${NP_APP_RESPONSE:-}" ] && cat "$NP_APP_RESPONSE"
+  "scope patch")
+    if [ -n "${NP_SCOPE_PATCH_RESPONSE:-}" ]; then
+      echo "$NP_SCOPE_PATCH_RESPONSE"
+    else
+      echo '{"id":7}'
+    fi
     ;;
-  "namespace read")
-    [ -f "${NP_NAMESPACE_RESPONSE:-}" ] && cat "$NP_NAMESPACE_RESPONSE"
+  "provider specification")
+    if [ -f "${NP_PROVIDER_SPEC_RESPONSE:-}" ]; then
+      cat "$NP_PROVIDER_SPEC_RESPONSE"
+    else
+      echo '{"results":[{"id":"spec-other","slug":"static-files"},{"id":"spec-azure-apps","slug":"azure-app-service"}]}'
+    fi
     ;;
   "provider list")
-    [ -f "${NP_PROVIDER_RESPONSE:-}" ] && cat "$NP_PROVIDER_RESPONSE"
+    if [[ "$*" == *"scope-configurations"* ]]; then
+      cat "${NP_SCOPE_CONFIGURATION_RESPONSE:-$MOCK_DIR/responses/np_scope_configuration_list.json}"
+    else
+      [ -f "${NP_PROVIDER_RESPONSE:-}" ] && cat "$NP_PROVIDER_RESPONSE"
+    fi
     ;;
 esac
 

@@ -1,0 +1,70 @@
+#!/bin/bash
+# =============================================================================
+# What deleting a deployment changes.
+#
+# The scope owns the App Service; a deployment only owns the image it put
+# there. So deleting a deployment depends on where its image runs today:
+#
+#   in production    production goes back to the placeholder
+#   in the staging   the slot is removed and production stays as it is
+#     slot
+#   nowhere          nothing changes: a newer deployment already replaced it
+#
+# The last case is what keeps deleting an old deployment from taking down the
+# one that is serving.
+#
+# The workflow runs with IMAGE_SOURCE=placeholder, so the container it hands to
+# the modules is the placeholder; this step decides whether production takes it
+# or keeps what it runs.
+#
+# Runs after azure_setup (az session), before tofu.
+# =============================================================================
+
+set -euo pipefail
+
+# The image of this deployment, as App Service reports it in linuxFxVersion.
+deployment_image=""
+asset_url=$(echo "$CONTEXT" | jq -r '.asset.url // empty')
+[ -z "$asset_url" ] || deployment_image="DOCKER|$asset_url"
+
+current_image() {
+	az webapp config show --resource-group "$AZURE_RESOURCE_GROUP" --name "$APP_NAME" "$@" \
+		--query "linuxFxVersion" --output tsv 2>/dev/null || true
+}
+
+production_image=$(current_image)
+staging_image=$(current_image --slot staging)
+
+echo "🔍 Resolving what deleting deployment ${DEPLOYMENT_ID:-unknown} changes..."
+echo "   📋 deployment image: ${deployment_image:-none}"
+echo "   📋 production runs:  ${production_image:-nothing (the app does not exist)}"
+echo "   📋 staging runs:     ${staging_image:-nothing (no staging slot)}"
+
+if [ -z "$production_image" ]; then
+	TOFU_ACTION="skip"
+	echo "   ✅ The App Service does not exist: nothing to delete"
+elif [ -z "$deployment_image" ]; then
+	TOFU_ACTION="skip"
+	echo "   ✅ The deployment has no image: nothing to delete"
+elif [ "$production_image" = "$deployment_image" ]; then
+	TOFU_ACTION="apply"
+	PRESERVE_PRODUCTION_IMAGE="false"
+	echo "   ✅ Production runs this deployment: it goes back to the placeholder"
+elif [ "$staging_image" = "$deployment_image" ]; then
+	TOFU_ACTION="apply"
+	PRESERVE_PRODUCTION_IMAGE="true"
+	echo "   ✅ The staging slot runs this deployment: the slot is removed, production is untouched"
+else
+	TOFU_ACTION="skip"
+	echo "   ✅ Nothing runs this deployment anymore: nothing to delete"
+fi
+echo ""
+
+PRESERVE_PRODUCTION_IMAGE="${PRESERVE_PRODUCTION_IMAGE:-false}"
+
+TOFU_VARIABLES=$(echo "$TOFU_VARIABLES" | jq \
+	--argjson preserve_production_image "$PRESERVE_PRODUCTION_IMAGE" \
+	'. + {enable_staging_slot: false, preserve_production_image: $preserve_production_image}')
+
+export TOFU_ACTION
+export TOFU_VARIABLES

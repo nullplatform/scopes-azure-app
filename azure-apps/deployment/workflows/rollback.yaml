@@ -1,11 +1,14 @@
+# Abandons a blue-green deployment: all traffic back to production, then the
+# staging slot is removed. Production keeps what it runs.
 include:
   - "$SERVICE_PATH/deployment/workflows/initial.yaml"
 configuration:
-  SWAP_SLOTS: false
+  IMAGE_SOURCE: "placeholder"
   ENABLE_STAGING_SLOT: false
   PRESERVE_PRODUCTION_IMAGE: true
+  HEALTH_TARGET: "none"
 steps:
-  - name: switch_traffic
+  - name: clear_traffic
     type: script
     file: "$SERVICE_PATH/deployment/scripts/traffic_management"
     configuration:

@@ -2,43 +2,59 @@
 # =============================================================================
 # Get SKU from Memory
 #
-# Maps a memory value (in GB) to the appropriate Azure App Service SKU.
-# This provides a developer-friendly interface - developers specify memory
-# requirements without needing to know Azure-specific SKU names.
+# Maps a memory value (in GB) to an App Service plan SKU, so developers choose
+# memory and never see a SKU name.
 #
 # Usage:
-#   ./get_sku_from_memory <memory_gb>
+#   ./get_sku_from_memory <memory_gb> [<overrides_json>]
 #
 # Arguments:
-#   memory_gb   Memory requirement in GB (valid values: 2, 4, 8, 16, 32)
+#   memory_gb        Memory in GB: 2, 4, 8, 16 or 32
+#   overrides_json   Optional object of memory to SKU that replaces the default
+#                    for those sizes, e.g. {"4":"P0v3"} (scope configuration,
+#                    runtime.sku_by_memory)
 #
-# Output:
-#   Prints the Azure SKU name to stdout
-#
-# Memory to SKU mapping:
+# Default mapping:
 #   2 GB  -> S1   (Standard, 1.75 GB RAM, 1 vCPU)
 #   4 GB  -> S2   (Standard, 3.5 GB RAM, 2 vCPU)
 #   8 GB  -> P1v3 (Premium, 8 GB RAM, 2 vCPU)
 #   16 GB -> P2v3 (Premium, 16 GB RAM, 4 vCPU)
 #   32 GB -> P3v3 (Premium, 32 GB RAM, 8 vCPU)
+#
+# Every SKU is Standard or higher: Free and Basic plans have no deployment
+# slots, so blue-green deployments would fail on them.
 # =============================================================================
 
 set -euo pipefail
 
-if [ $# -ne 1 ]; then
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
   echo "❌ Missing required argument: memory" >&2
   echo "" >&2
-  echo "Usage: $0 <memory_gb>" >&2
+  echo "Usage: $0 <memory_gb> [<overrides_json>]" >&2
   echo "Valid memory values: 2, 4, 8, 16, 32" >&2
   exit 1
 fi
 
 memory="$1"
+overrides="${2:-}"
+[ -n "$overrides" ] || overrides="{}"
+
+override=$(echo "$overrides" | jq -r --arg memory "$memory" '.[$memory] // empty' 2>/dev/null || true)
+if [ -n "$override" ]; then
+  case "$override" in
+    F1 | D1 | B1 | B2 | B3)
+      echo "❌ SKU '$override' (runtime.sku_by_memory) has no deployment slots" >&2
+      echo "" >&2
+      echo "🔧 How to fix:" >&2
+      echo "   Use a Standard or Premium SKU (S1, S2, S3, P0v3, P1v3, ...)" >&2
+      exit 1
+      ;;
+  esac
+  echo "$override"
+  exit 0
+fi
 
 case "$memory" in
-  1)
-    echo "F1"
-    ;;
   2)
     echo "S1"
     ;;

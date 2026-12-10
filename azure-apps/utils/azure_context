@@ -1,0 +1,122 @@
+#!/bin/bash
+# =============================================================================
+# Azure context for telemetry (instances, logs, metrics)
+#
+# Sourced by the telemetry build_context scripts. Telemetry runs on every page
+# load, so this avoids az and OpenTofu: it resolves the scope's configuration
+# with np and gets a management token over REST, cached between requests.
+#
+# Requires (set before sourcing):
+#   SCOPE_ID, SCOPE_SLUG, NS_SLUG, APP_SLUG, SCOPE_NRN, SERVICE_PATH
+# Optional:
+#   SCOPE_DIMENSIONS   key:value,key:value
+#
+# Exports:
+#   APP_NAME               Azure App Service name
+#   AZURE_SUBSCRIPTION_ID  Subscription of the scope
+#   AZURE_RESOURCE_GROUP   Resource group of the scope
+#   AZURE_ACCESS_TOKEN     Bearer token for management.azure.com
+#   AZURE_RESOURCE_ID      Resource id of the App Service
+# =============================================================================
+
+set -euo pipefail
+
+# shellcheck source=azure-apps/utils/scope_configuration
+source "$SERVICE_PATH/utils/scope_configuration"
+# shellcheck source=azure-apps/utils/azure_login
+source "$SERVICE_PATH/utils/azure_login"
+
+if [ -z "${SCOPE_ID:-}" ]; then
+	echo "Error: Missing required parameter: scope_id" >&2
+	exit 1
+fi
+
+if [ -z "${SCOPE_SLUG:-}" ] || [ -z "${NS_SLUG:-}" ] || [ -z "${APP_SLUG:-}" ]; then
+	echo "Error: Could not extract slugs from context" >&2
+	exit 1
+fi
+
+APP_NAME=$("$SERVICE_PATH/deployment/scripts/generate_resource_name" 60 "$NS_SLUG" "$APP_SLUG" "$SCOPE_SLUG" "$SCOPE_ID")
+export APP_NAME
+
+# Scope configuration first; the cloud-providers provider and the environment
+# cover installations that keep the subscription there.
+scope_configuration=$(resolve_scope_configuration "${SCOPE_NRN:-}" "${SCOPE_DIMENSIONS:-}" || true)
+[ -n "$scope_configuration" ] || scope_configuration='{}'
+
+AZURE_SUBSCRIPTION_ID=$(echo "$scope_configuration" | jq -r --arg env "${AZURE_SUBSCRIPTION_ID:-}" '.provider.azure_subscription_id // $env // empty')
+AZURE_RESOURCE_GROUP=$(echo "$scope_configuration" | jq -r --arg env "${AZURE_RESOURCE_GROUP:-}" '.provider.azure_resource_group // $env // empty')
+
+azure_resolve_identity
+
+if [ -z "$AZURE_SUBSCRIPTION_ID" ] || { [ -z "$AZURE_CLIENT_ID" ] && [ -n "$AZURE_CLIENT_SECRET" ]; } || { [ -z "$AZURE_TENANT_ID" ] && [ -n "$AZURE_CLIENT_SECRET" ]; }; then
+	cloud_provider=$(np provider list --categories cloud-providers --nrn "${SCOPE_NRN:-}" --format json 2>/dev/null | jq -c '.results[0].attributes // {}' 2>/dev/null || echo '{}')
+	[ -n "$AZURE_SUBSCRIPTION_ID" ] || AZURE_SUBSCRIPTION_ID=$(echo "$cloud_provider" | jq -r '.authentication.subscription_id // empty')
+	[ -n "$AZURE_CLIENT_ID" ] || AZURE_CLIENT_ID=$(echo "$cloud_provider" | jq -r '.authentication.client_id // empty')
+	[ -n "$AZURE_TENANT_ID" ] || AZURE_TENANT_ID=$(echo "$cloud_provider" | jq -r '.authentication.tenant_id // empty')
+fi
+
+if [ -z "$AZURE_SUBSCRIPTION_ID" ] || [ -z "$AZURE_RESOURCE_GROUP" ]; then
+	echo "Error: Could not resolve the Azure subscription and resource group of scope $SCOPE_ID. Set provider.azure_subscription_id and provider.azure_resource_group in its scope configuration." >&2
+	exit 1
+fi
+export AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP
+
+# -----------------------------------------------------------------------------
+# Management token, cached until a few minutes before it expires
+# -----------------------------------------------------------------------------
+azure_request_token() {
+	local token_url="https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token"
+	local scope="https://management.azure.com/.default"
+
+	if [ -n "$AZURE_CLIENT_SECRET" ]; then
+		curl -s -X POST "$token_url" \
+			-H "Content-Type: application/x-www-form-urlencoded" \
+			--data-urlencode "client_id=${AZURE_CLIENT_ID}" \
+			--data-urlencode "client_secret=${AZURE_CLIENT_SECRET}" \
+			--data-urlencode "scope=${scope}" \
+			--data-urlencode "grant_type=client_credentials"
+	elif [ -n "${AZURE_FEDERATED_TOKEN_FILE:-}" ]; then
+		curl -s -X POST "$token_url" \
+			-H "Content-Type: application/x-www-form-urlencoded" \
+			--data-urlencode "client_id=${AZURE_CLIENT_ID}" \
+			--data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" \
+			--data-urlencode "client_assertion=$(cat "$AZURE_FEDERATED_TOKEN_FILE")" \
+			--data-urlencode "scope=${scope}" \
+			--data-urlencode "grant_type=client_credentials"
+	else
+		# Managed identity (or a local az session).
+		az account show >/dev/null 2>&1 || az login --identity --output none >/dev/null 2>&1 || true
+		az account get-access-token --resource https://management.azure.com/ --output json 2>/dev/null |
+			jq -c '{access_token: .accessToken, expires_in: 3000}'
+	fi
+}
+
+token_cache_dir="${AZURE_TOKEN_CACHE_DIR:-${TMPDIR:-/tmp}/azure-apps-token}"
+token_cache_key=$(printf '%s' "${AZURE_TENANT_ID}:${AZURE_CLIENT_ID}" | cksum | cut -d' ' -f1)
+token_cache_file="$token_cache_dir/$token_cache_key.json"
+now=$(date +%s)
+
+AZURE_ACCESS_TOKEN=""
+if [ -f "$token_cache_file" ]; then
+	AZURE_ACCESS_TOKEN=$(jq -r --argjson now "$now" 'select((.expires_at // 0) > ($now + 300)) | .access_token // empty' "$token_cache_file" 2>/dev/null || true)
+fi
+
+if [ -z "$AZURE_ACCESS_TOKEN" ]; then
+	token_response=$(azure_request_token || true)
+	AZURE_ACCESS_TOKEN=$(echo "$token_response" | jq -r '.access_token // empty' 2>/dev/null || true)
+
+	if [ -z "$AZURE_ACCESS_TOKEN" ]; then
+		echo "Error: Failed to get an Azure access token: $(echo "$token_response" | jq -r '.error_description // .error // "no response"' 2>/dev/null | head -1)" >&2
+		exit 1
+	fi
+
+	# The cache holds a bearer token: owner-only, and losing it is harmless.
+	if mkdir -p "$token_cache_dir" 2>/dev/null && chmod 700 "$token_cache_dir" 2>/dev/null; then
+		(umask 077 && echo "$token_response" | jq -c --argjson now "$now" '{access_token, expires_at: ($now + ((.expires_in // 3000) | tonumber))}' >"$token_cache_file") 2>/dev/null || true
+	fi
+fi
+export AZURE_ACCESS_TOKEN
+
+AZURE_RESOURCE_ID="/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/${AZURE_RESOURCE_GROUP}/providers/Microsoft.Web/sites/${APP_NAME}"
+export AZURE_RESOURCE_ID

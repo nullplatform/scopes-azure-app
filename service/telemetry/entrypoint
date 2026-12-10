@@ -1,0 +1,34 @@
+#!/bin/bash
+# Answers a telemetry request (instance:data, log:read, metric:*) with
+# <entity>/workflows/<workflow>.yaml. stdout is the JSON answer only.
+#
+# Usage: entrypoint <entity> <workflow>
+set -euo pipefail
+
+entity="${1:?entity is required (instance, log or metric)}"
+workflow="${2:?workflow is required}"
+
+# The root entrypoint routes here on .action alone. Refuse anything that is
+# not a pure telemetry request: a service action (it has a slug) or a
+# deployment must never be answered by a read-only workflow.
+slug=$(echo "$CONTEXT" | jq -r '.slug // empty')
+deployment_id=$(echo "$CONTEXT" | jq -r '.parameters.deployment_id // empty')
+if [ -n "$slug" ] || [ -n "$deployment_id" ]; then
+  {
+    echo "❌ ${NOTIFICATION_ACTION:-telemetry} must be a telemetry request, got slug='$slug' deployment='$deployment_id'"
+    echo "💡 Possible causes:"
+    echo "   • A service action notification carries a telemetry action"
+    echo "🔧 How to fix:"
+    echo "   • Check the notification channel: telemetry requests carry no slug and no deployment_id"
+  } >&2
+  exit 1
+fi
+
+# shellcheck source=service/workflow
+source "$WORKING_DIRECTORY/service/workflow"
+workflow_overrides "$entity" "$workflow"
+
+# No --build-context: telemetry is read on every page load, and the scripts
+# resolve the little they need (the scope's configuration) on their own.
+np service workflow exec --no-output \
+  --workflow "$SERVICE_PATH/$entity/workflows/$workflow.yaml" ${WORKFLOW_OVERRIDES[@]+"${WORKFLOW_OVERRIDES[@]}"}

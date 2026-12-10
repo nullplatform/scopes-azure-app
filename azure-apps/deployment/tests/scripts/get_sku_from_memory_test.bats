@@ -28,11 +28,32 @@ setup() {
 # =============================================================================
 # Test: Valid memory values - SKU mapping
 # =============================================================================
-@test "Should return F1 for 1 GB memory" {
+@test "Should reject 1 GB: Free plans have no deployment slots" {
   run "$SCRIPT_PATH" 1
 
+  assert_equal "$status" "1"
+  assert_contains "$output" "Invalid memory value: 1"
+}
+
+@test "Should use the override for the memory size it names" {
+  run "$SCRIPT_PATH" 4 '{"4":"P0v3"}'
+
   assert_equal "$status" "0"
-  assert_equal "$output" "F1"
+  assert_equal "$output" "P0v3"
+}
+
+@test "Should keep the default for sizes the override does not name" {
+  run "$SCRIPT_PATH" 8 '{"4":"P0v3"}'
+
+  assert_equal "$status" "0"
+  assert_equal "$output" "P1v3"
+}
+
+@test "Should reject an override without deployment slots" {
+  run "$SCRIPT_PATH" 2 '{"2":"B1"}'
+
+  assert_equal "$status" "1"
+  assert_contains "$output" "SKU 'B1' (runtime.sku_by_memory) has no deployment slots"
 }
 
 @test "Should return S1 for 2 GB memory" {

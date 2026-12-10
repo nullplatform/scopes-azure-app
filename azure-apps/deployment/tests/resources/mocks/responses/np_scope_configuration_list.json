@@ -1,0 +1,39 @@
+{
+  "results": [
+    {
+      "id": "provider-static",
+      "nrn": "organization=1:account=2",
+      "specification_id": "spec-other",
+      "attributes": {
+        "provider": {
+          "azure_subscription_id": "wrong-subscription",
+          "azure_resource_group": "wrong-resource-group"
+        }
+      }
+    },
+    {
+      "id": "provider-account",
+      "nrn": "organization=1:account=2",
+      "specification_id": "spec-azure-apps",
+      "attributes": {
+        "provider": {
+          "azure_subscription_id": "account-subscription",
+          "azure_resource_group": "account-resource-group"
+        }
+      }
+    },
+    {
+      "id": "provider-namespace",
+      "nrn": "organization=1:account=2:namespace=3",
+      "specification_id": "spec-azure-apps",
+      "attributes": {
+        "provider": {
+          "azure_subscription_id": "test-subscription-id",
+          "azure_resource_group": "test-resource-group",
+          "azure_state_storage_account": "teststate",
+          "azure_state_container": "tfstate"
+        }
+      }
+    }
+  ]
+}

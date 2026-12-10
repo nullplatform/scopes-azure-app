@@ -138,7 +138,9 @@ np-agent-manifest.yaml
 
 .DS_Store
 # Integration test runtime data
-frontend/deployment/tests/integration/volume/
+azure-apps/deployment/tests/integration/volume/
+azure-apps/output/
+azure-apps/log/.cache/
 
 # Terraform/OpenTofu
 .terraform/
@@ -149,3 +151,5 @@ testing/docker/certs/
 
 # Claude Code
 .claude/
+*.tfvars
+*.tfstate*

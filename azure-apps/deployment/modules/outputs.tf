@@ -26,8 +26,25 @@ output "app_service_default_url" {
 }
 
 output "docker_image" {
-  description = "The Docker image currently deployed to production"
-  value       = local.effective_docker_image
+  description = "The Docker image production runs"
+  value       = local.production_container.image
+}
+
+output "docker_registry_url" {
+  description = "Registry of the image production runs"
+  value       = local.production_container.registry_url
+}
+
+output "production_container" {
+  description = "Image, registry and pull credentials production runs with, as JSON. Read back by remote_state.tf when production is preserved."
+  value       = jsonencode(local.production_container)
+  sensitive   = true
+}
+
+output "production_app_settings" {
+  description = "App settings production runs with, as JSON. Read back by remote_state.tf when production is preserved."
+  value       = jsonencode(local.production_app_settings)
+  sensitive   = true
 }
 
 output "app_service_outbound_ip_addresses" {
@@ -95,16 +112,6 @@ output "staging_slot_url" {
   value       = var.enable_staging_slot ? "https://${azurerm_linux_web_app_slot.staging[0].default_hostname}" : null
 }
 
-output "staging_traffic_percent" {
-  description = "Percentage of traffic routed to staging slot"
-  value       = var.enable_staging_slot ? var.staging_traffic_percent : 0
-}
-
-output "slot_swap_performed" {
-  description = "Whether a slot swap was performed (staging promoted to production)"
-  value       = var.enable_staging_slot && var.promote_staging_to_production
-}
-
 # ---------------------------------------------------------------------------
 # CUSTOM DOMAIN
 # ---------------------------------------------------------------------------
@@ -153,10 +160,10 @@ output "log_analytics_workspace_name" {
 # ---------------------------------------------------------------------------
 output "scm_url" {
   description = "The SCM (Kudu) URL for the App Service"
-  value       = "https://${azurerm_linux_web_app.main.name}.scm.azurewebsites.net"
+  value       = "https://${replace(azurerm_linux_web_app.main.default_hostname, "/^([^.]+)\\./", "$1.scm.")}"
 }
 
 output "staging_scm_url" {
   description = "The SCM (Kudu) URL for the staging slot"
-  value       = var.enable_staging_slot ? "https://${azurerm_linux_web_app.main.name}-${var.staging_slot_name}.scm.azurewebsites.net" : null
+  value       = var.enable_staging_slot ? "https://${replace(azurerm_linux_web_app_slot.staging[0].default_hostname, "/^([^.]+)\\./", "$1.scm.")}" : null
 }

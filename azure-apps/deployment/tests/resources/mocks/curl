@@ -17,8 +17,7 @@ fi
 
 # Azure publishing credentials endpoint (staging slot returns empty/error by default)
 if [[ "$ARGS" == *"publishingcredentials"* ]]; then
-  if [[ "$ARGS" == *"/slots/staging/"* ]]; then
-    # Staging slot - return error (slot doesn't exist by default)
+  if [[ "$ARGS" == *"/slots/staging/"* ]] && [ "${CURL_STAGING_SLOT:-false}" != "true" ]; then
     echo '{"error":{"code":"NotFound"}}'
   else
     # Production slot
@@ -27,9 +26,18 @@ if [[ "$ARGS" == *"publishingcredentials"* ]]; then
   exit 0
 fi
 
-# Azure App Service site info endpoint (for getting serverFarmId)
-if [[ "$ARGS" == *"Microsoft.Web/sites/"* ]] && [[ "$ARGS" == *"api-version="* ]] && [[ "$ARGS" != *"/instances"* ]] && [[ "$ARGS" != *"/publishingcredentials"* ]] && [[ "$ARGS" != *"microsoft.insights"* ]] && [[ "$ARGS" != *"/slots/"* ]]; then
-  echo '{"properties":{"serverFarmId":"/subscriptions/test-subscription-id/resourceGroups/test-resource-group/providers/Microsoft.Web/serverfarms/test-app-service-plan"}}'
+# Azure App Service site endpoint (production and the staging slot).
+# The staging slot exists only when CURL_STAGING_SLOT=true.
+if [[ "$ARGS" == *"Microsoft.Web/sites/"* ]] && [[ "$ARGS" == *"api-version="* ]] && [[ "$ARGS" != *"/instances"* ]] && [[ "$ARGS" != *"/publishingcredentials"* ]] && [[ "$ARGS" != *"microsoft.insights"* ]]; then
+  if [[ "$ARGS" == *"/slots/staging"* ]]; then
+    if [ "${CURL_STAGING_SLOT:-false}" = "true" ]; then
+      echo '{"properties":{"defaultHostName":"test-app-staging-abc123.eastus2-01.azurewebsites.net","hostNameSslStates":[{"name":"test-app-staging-abc123.eastus2-01.azurewebsites.net","hostType":"Standard"},{"name":"test-app-staging-abc123.scm.eastus2-01.azurewebsites.net","hostType":"Repository"}]}}'
+    else
+      echo '{"error":{"code":"ResourceNotFound"}}'
+    fi
+  else
+    echo '{"properties":{"serverFarmId":"/subscriptions/test-subscription-id/resourceGroups/test-resource-group/providers/Microsoft.Web/serverfarms/test-app-service-plan","defaultHostName":"test-app-abc123.eastus2-01.azurewebsites.net","hostNameSslStates":[{"name":"test-app-abc123.eastus2-01.azurewebsites.net","hostType":"Standard"},{"name":"test-app-abc123.scm.eastus2-01.azurewebsites.net","hostType":"Repository"}]}}'
+  fi
   exit 0
 fi
 
@@ -60,14 +68,26 @@ if [[ "$ARGS" == *"/instances"* ]]; then
   exit 0
 fi
 
-# Kudu Docker logs API
-if [[ "$ARGS" == *"scm.azurewebsites.net/api/logs/docker"* ]]; then
-  if [[ "$ARGS" == *"-staging.scm."* ]]; then
-    # Staging slot logs - return empty by default
-    echo '[]'
-  else
-    # Production slot logs
-    echo '[{"href":"https://mock.scm.azurewebsites.net/api/logs/docker/log1.txt","lastUpdated":"2026-01-28T10:00:00Z"}]'
+# Kudu (SCM site). CURL_KUDU_BEARER=rejected makes it refuse the management
+# token, as a site does when it only accepts basic authentication.
+if [[ "$ARGS" == *".scm."* ]]; then
+  if [ "${CURL_KUDU_BEARER:-accepted}" = "rejected" ] && [[ "$ARGS" == *"Authorization: Bearer"* ]]; then
+    echo "401 Unauthorized"
+    exit 0
+  fi
+  SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+  if [[ "$ARGS" == *"/api/logs/docker"* ]]; then
+    if [ -n "${CURL_KUDU_LOG_LIST:-}" ]; then
+      echo "$CURL_KUDU_LOG_LIST"
+    elif [[ "$ARGS" == *"-staging-"* ]]; then
+      echo '[{"href":"https://test-app-staging-abc123.scm.eastus2-01.azurewebsites.net/api/vfs/LogFiles/staging_docker.log","lastUpdated":"2026-01-27T10:00:00Z"}]'
+    else
+      cat "$SCRIPT_DIR/responses/kudu_docker_logs_list.json"
+    fi
+  elif [[ "$ARGS" == *"staging_docker.log"* ]]; then
+    echo "2026-01-27T10:02:30.000Z INFO  - staging container started"
+  elif [[ "$ARGS" == *"2026_01_27"* ]]; then
+    cat "$SCRIPT_DIR/responses/kudu_docker_log_file.txt"
   fi
   exit 0
 fi

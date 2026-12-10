@@ -1,0 +1,32 @@
+#!/bin/bash
+# =============================================================================
+# Common fields of a telemetry request (instance:data, log:read, metric:*)
+#
+# Sourced by the telemetry build_context scripts, before utils/azure_context.
+# CONTEXT is the notification (set by the root entrypoint).
+#
+# Exports: SCOPE_ID, APPLICATION_ID, DEPLOYMENT_ID
+# Sets:    SCOPE_SLUG, NS_SLUG, APP_SLUG, SCOPE_NRN, SCOPE_DIMENSIONS
+# =============================================================================
+
+eval "$(echo "$CONTEXT" | jq -r '
+  def one: if type == "array" then .[0] else . end;
+  "export SCOPE_ID=" + ((.arguments.scope_id // .scope.id // "") | one | tostring | @sh) + "\n" +
+  "export APPLICATION_ID=" + ((.arguments.application_id // .scope.application_id // .tags.application_id // "") | one | tostring | @sh) + "\n" +
+  "export DEPLOYMENT_ID=" + ((.arguments.deployment_id // .scope.active_deployment // "") | one | tostring | @sh) + "\n" +
+  "SCOPE_SLUG=" + (.scope.slug // "" | @sh) + "\n" +
+  "NS_SLUG=" + (.tags.namespace // "" | @sh) + "\n" +
+  "APP_SLUG=" + (.tags.application // "" | @sh) + "\n" +
+  "SCOPE_NRN=" + (.scope.nrn // .entity_nrn // "" | @sh) + "\n" +
+  "SCOPE_DIMENSIONS=" + ((.scope.dimensions // {}) | to_entries | map("\(.key):\(.value)") | join(",") | @sh)
+')"
+
+# Unix milliseconds to ISO 8601 (UTC). Anything else is returned as is.
+telemetry_iso_time() {
+	local value="${1:-}"
+	if [[ "$value" =~ ^[0-9]+$ ]]; then
+		jq -rn --argjson ms "$value" '$ms / 1000 | floor | todate'
+	else
+		echo "$value"
+	fi
+}

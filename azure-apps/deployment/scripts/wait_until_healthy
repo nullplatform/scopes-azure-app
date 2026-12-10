@@ -1,0 +1,125 @@
+#!/bin/bash
+# =============================================================================
+# Wait until the release answers.
+#
+# An apply succeeds as soon as App Service accepts the new image; pulling it
+# and starting the container happen afterwards. Without this step a deployment
+# would be reported healthy while its container is still failing to start.
+#
+# HEALTH_TARGET (workflow configuration):
+#   production  The app's default hostname
+#   staging     The staging slot's hostname (blue-green)
+#   none        Skip
+#
+# With a health check path the release must answer 2xx or 3xx on it. Without
+# one, any answer below 500 on / counts. 401 and 403 count as healthy in both
+# cases: the app answered, access restrictions keep the agent out.
+# =============================================================================
+
+set -euo pipefail
+
+# shellcheck source=azure-apps/utils/get_config_value
+source "$SERVICE_PATH/utils/get_config_value"
+
+HEALTH_TARGET="${HEALTH_TARGET:-production}"
+
+skip_health_wait() {
+	echo "⏭️  Not waiting for the app: $1"
+}
+
+if [ "${TOFU_ACTION:-apply}" != "apply" ]; then
+	skip_health_wait "nothing was applied"
+	# shellcheck disable=SC2317
+	return 0 2>/dev/null || exit 0
+fi
+
+if [ "$HEALTH_TARGET" = "none" ] || [ "${IMAGE_SOURCE:-asset}" = "placeholder" ]; then
+	skip_health_wait "this action deploys no release"
+	# shellcheck disable=SC2317
+	return 0 2>/dev/null || exit 0
+fi
+
+wait_for_health=$(get_config_value \
+	--provider '.providers["scope-configurations"].deployment.wait_for_health | select(. != null) | tostring' \
+	--env WAIT_FOR_HEALTH \
+	--default "true")
+if [ "$wait_for_health" != "true" ]; then
+	skip_health_wait "deployment.wait_for_health is off"
+	# shellcheck disable=SC2317
+	return 0 2>/dev/null || exit 0
+fi
+
+case "$HEALTH_TARGET" in
+production) hostname=$(echo "${TOFU_OUTPUTS:-"{}"}" | jq -r '.app_service_default_hostname // empty') ;;
+staging) hostname=$(echo "${TOFU_OUTPUTS:-"{}"}" | jq -r '.staging_slot_hostname // empty') ;;
+*)
+	echo "   ❌ Unknown HEALTH_TARGET '$HEALTH_TARGET' (use production, staging or none)"
+	exit 1
+	;;
+esac
+
+if [ -z "$hostname" ]; then
+	skip_health_wait "the apply reported no hostname for $HEALTH_TARGET"
+	# shellcheck disable=SC2317
+	return 0 2>/dev/null || exit 0
+fi
+
+timeout_seconds=$(get_config_value \
+	--provider '.providers["scope-configurations"].deployment.health_timeout_seconds' \
+	--env DEPLOYMENT_MAX_WAIT_IN_SECONDS \
+	--default "300")
+interval_seconds="${HEALTH_CHECK_INTERVAL_SECONDS:-5}"
+
+health_path="${HEALTH_CHECK_PATH:-}"
+strict="true"
+if [ -z "$health_path" ]; then
+	health_path="/"
+	strict="false"
+fi
+url="https://${hostname}${health_path}"
+
+echo "⏳ Waiting for $HEALTH_TARGET to answer on $url (up to ${timeout_seconds}s)..."
+
+is_healthy() {
+	local status="$1"
+	case "$status" in
+	401 | 403) return 0 ;;
+	esac
+	if [ "$strict" = "true" ]; then
+		[ "$status" -ge 200 ] && [ "$status" -lt 400 ]
+	else
+		[ "$status" -ge 100 ] && [ "$status" -lt 500 ]
+	fi
+}
+
+elapsed=0
+status="000"
+while true; do
+	status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url" 2>/dev/null || true)
+	[[ "$status" =~ ^[0-9]{3}$ ]] || status="000"
+
+	if is_healthy "$status"; then
+		echo "✅ $HEALTH_TARGET answered HTTP $status after ${elapsed}s"
+		break
+	fi
+
+	if [ "$elapsed" -ge "$timeout_seconds" ]; then
+		echo ""
+		echo "   ❌ $HEALTH_TARGET did not become healthy within ${timeout_seconds}s (last answer: HTTP $status)"
+		echo ""
+		echo "  💡 Possible causes:"
+		echo "    • The container listens on a port other than runtime.container_port (WEBSITES_PORT)"
+		echo "    • App Service cannot pull the image: wrong registry credentials or a missing AcrPull role"
+		echo "    • The application fails on start, or does not answer on '$health_path'"
+		echo ""
+		echo "  🔧 How to fix:"
+		echo "    • Read the scope's logs in nullplatform: they include the container start"
+		echo "    • Check the health check path in the scope's settings"
+		echo "    • Raise deployment.health_timeout_seconds for slow starts"
+		echo ""
+		exit 1
+	fi
+
+	sleep "$interval_seconds"
+	elapsed=$((elapsed + interval_seconds))
+done
