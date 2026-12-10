@@ -68,6 +68,12 @@ resource "azurerm_app_service_custom_hostname_binding" "main" {
     azurerm_dns_cname_record.main,
     azurerm_dns_txt_record.verification
   ]
+
+  # The certificate binding below writes these two on the same Azure object;
+  # without this every apply would undo the binding and redo it.
+  lifecycle {
+    ignore_changes = [ssl_state, thumbprint]
+  }
 }
 
 # ---------------------------------------------------------------------------

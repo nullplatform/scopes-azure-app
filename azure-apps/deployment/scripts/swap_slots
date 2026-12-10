@@ -1,0 +1,61 @@
+#!/bin/bash
+# =============================================================================
+# Promote the staging slot: swap it into production.
+#
+# App Service warms the staging instances up with production's settings and
+# then switches the two, so production starts serving the new release without
+# a restart. The apply that follows finds production already on the new image
+# and only removes the slot.
+#
+# Runs after azure_setup (az session) and build_context (APP_NAME).
+# =============================================================================
+
+set -euo pipefail
+
+staging_slot=$(az webapp deployment slot list --resource-group "$AZURE_RESOURCE_GROUP" --name "$APP_NAME" \
+	--query "[?name=='staging'].name | [0]" --output tsv 2>/dev/null || true)
+
+if [ -z "$staging_slot" ]; then
+	# A finalize that is retried after the swap already happened.
+	echo "⏭️  No staging slot on $APP_NAME: nothing to swap"
+	# shellcheck disable=SC2317
+	return 0 2>/dev/null || exit 0
+fi
+
+echo "🔀 Swapping the staging slot of $APP_NAME into production..."
+
+az_error_file=$(mktemp)
+if ! az webapp deployment slot swap \
+	--resource-group "$AZURE_RESOURCE_GROUP" \
+	--name "$APP_NAME" \
+	--slot staging \
+	--target-slot production \
+	--output none 2>"$az_error_file"; then
+	az_error=$(cat "$az_error_file")
+	rm -f "$az_error_file"
+	echo ""
+	echo "   ❌ The slot swap failed"
+	echo ""
+	echo "  💡 Possible causes:"
+	echo "    • The staging instances did not answer the warm-up request"
+	echo "    • The agent identity cannot swap slots on the App Service"
+	echo ""
+	echo "  🔧 How to fix:"
+	echo "    • Check the staging slot's logs and its health check path"
+	echo "    • Grant the agent identity Website Contributor on the resource group"
+	echo ""
+	echo "  📋 Error details:"
+	# shellcheck disable=SC2001
+	echo "$az_error" | sed 's/^/    /'
+	echo ""
+	exit 1
+fi
+rm -f "$az_error_file"
+
+# After the swap the slot holds the previous release: no traffic may stay on it.
+az webapp traffic-routing clear \
+	--resource-group "$AZURE_RESOURCE_GROUP" \
+	--name "$APP_NAME" \
+	--output none
+
+echo "✅ Production now serves the new release"

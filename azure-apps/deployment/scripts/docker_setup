@@ -1,54 +1,172 @@
 #!/bin/bash
+# =============================================================================
+# The image the action applies, and how the app pulls it.
+#
+# IMAGE_SOURCE (workflow configuration):
+#   asset        The image of the release being deployed (.asset.url)
+#   placeholder  A public placeholder page: what a scope serves before its
+#                first deployment and after its deployment is deleted
+#
+# Registry authentication (scope configuration, registry.azure_registry_auth):
+#   credentials       Username and password of the assets-repository provider.
+#                     Without them the image must be public.
+#   managed_identity  A user-assigned identity with AcrPull on the registry.
+# =============================================================================
 
-echo "🔍 Validating Docker registry configuration..."
+set -euo pipefail
 
-DOCKER_REGISTRY_SERVER=$(echo "$CONTEXT" | jq -r '.providers["assets-repository"].setup.server // empty')
-DOCKER_REGISTRY_USERNAME=$(echo "$CONTEXT" | jq -r '.providers["assets-repository"].setup.username // empty')
-DOCKER_REGISTRY_PASSWORD=$(echo "$CONTEXT" | jq -r '.providers["assets-repository"].setup.password // empty')
+# shellcheck source=azure-apps/utils/get_config_value
+source "$SERVICE_PATH/utils/get_config_value"
 
-context_missing_vars=()
+PLACEHOLDER_REGISTRY_URL="https://mcr.microsoft.com"
+PLACEHOLDER_IMAGE="${PLACEHOLDER_IMAGE:-appsvc/staticsite:latest}"
 
-if [ -z "$DOCKER_REGISTRY_SERVER" ]; then
-  echo "   ❌ DOCKER_REGISTRY_SERVER could not be resolved from providers"
-  context_missing_vars+=("server")
-fi
+IMAGE_SOURCE="${IMAGE_SOURCE:-asset}"
 
-if [ -z "$DOCKER_REGISTRY_USERNAME" ]; then
-  echo "   ❌ DOCKER_REGISTRY_USERNAME could not be resolved from providers"
-  context_missing_vars+=("username")
-fi
-
-if [ -z "$DOCKER_REGISTRY_PASSWORD" ]; then
-  echo "   ❌ DOCKER_REGISTRY_PASSWORD could not be resolved from providers"
-  context_missing_vars+=("password")
-fi
-
-if [ ${#context_missing_vars[@]} -gt 0 ]; then
-  echo ""
-  echo "  💡 Possible causes:"
-  echo "    Verify that you have a Docker server asset provider provider linked to this scope."
-  echo "    The Docker server provider must include the following fields:"
-  for var in "${context_missing_vars[@]}"; do
-    echo "      • $var"
-  done
-  echo ""
-  exit 1
-fi
-
-DOCKER_REGISTRY_URL="https://${DOCKER_REGISTRY_SERVER}"
-
-DOCKER_IMAGE_URL=$(echo "$CONTEXT" | jq -r '.asset.url // empty')
-DOCKER_IMAGE="${DOCKER_IMAGE_URL#*/}"
-
-echo "   ✅ DOCKER_REGISTRY_URL=$DOCKER_REGISTRY_URL"
-echo "   ✅ DOCKER_REGISTRY_USERNAME=$DOCKER_REGISTRY_USERNAME"
-echo "   ✅ DOCKER_REGISTRY_PASSWORD=****"
-echo "   ✅ DOCKER_IMAGE=$DOCKER_IMAGE"
-echo ""
-echo "✨ Docker registry configured successfully"
+echo "🔍 Resolving the container image..."
 echo ""
 
-export DOCKER_REGISTRY_URL
-export DOCKER_REGISTRY_USERNAME
-export DOCKER_REGISTRY_PASSWORD
+DOCKER_REGISTRY_USERNAME=""
+DOCKER_REGISTRY_PASSWORD=""
+REGISTRY_IDENTITY_ID=""
+REGISTRY_IDENTITY_CLIENT_ID=""
+# Lowercase on purpose: CONTAINER_PORT is the environment fallback read below.
+container_port="null"
+
+case "$IMAGE_SOURCE" in
+placeholder)
+	DOCKER_REGISTRY_URL="$PLACEHOLDER_REGISTRY_URL"
+	DOCKER_IMAGE="$PLACEHOLDER_IMAGE"
+	echo "   ✅ image=$DOCKER_IMAGE (placeholder, no release deployed)"
+	;;
+
+asset)
+	asset_url=$(echo "$CONTEXT" | jq -r '.asset.url // empty')
+
+	if [ -z "$asset_url" ] || [[ "$asset_url" != */* ]]; then
+		echo "   ❌ The deployment has no container image (asset url: '${asset_url:-none}')"
+		echo ""
+		echo "  💡 Possible causes:"
+		echo "    • The release's build has no docker-image asset"
+		echo "    • The scope's asset name does not match the asset the build published"
+		echo ""
+		echo "  🔧 How to fix:"
+		echo "    • Publish the image from CI with: np asset push --type docker-image"
+		echo "    • Check the scope's asset name in its settings"
+		echo ""
+		exit 1
+	fi
+
+	# <registry host>/<repository>:<tag>
+	DOCKER_REGISTRY_URL="https://${asset_url%%/*}"
+	DOCKER_IMAGE="${asset_url#*/}"
+
+	registry_auth=$(get_config_value \
+		--provider '.providers["scope-configurations"].registry.azure_registry_auth' \
+		--env AZURE_REGISTRY_AUTH \
+		--default "credentials")
+
+	case "$registry_auth" in
+	managed_identity)
+		REGISTRY_IDENTITY_ID=$(get_config_value \
+			--provider '.providers["scope-configurations"].registry.azure_registry_identity_id' \
+			--env AZURE_REGISTRY_IDENTITY_ID)
+		REGISTRY_IDENTITY_CLIENT_ID=$(get_config_value \
+			--provider '.providers["scope-configurations"].registry.azure_registry_identity_client_id' \
+			--env AZURE_REGISTRY_IDENTITY_CLIENT_ID)
+
+		if [ -z "$REGISTRY_IDENTITY_ID" ] || [ -z "$REGISTRY_IDENTITY_CLIENT_ID" ]; then
+			echo "   ❌ registry.azure_registry_auth is 'managed_identity' but the identity is not configured"
+			echo ""
+			echo "  🔧 How to fix:"
+			echo "    Set both fields in the Azure App Service scope configuration:"
+			echo "      • registry.azure_registry_identity_id (resource id of the user-assigned identity)"
+			echo "      • registry.azure_registry_identity_client_id (its client id)"
+			echo "    The identity needs the AcrPull role on the registry (specs/requirements/azure creates it)"
+			echo ""
+			exit 1
+		fi
+		echo "   ✅ registry_auth=managed_identity"
+		;;
+
+	credentials)
+		DOCKER_REGISTRY_USERNAME=$(get_config_value \
+			--provider '.providers["assets-repository"].setup.username' \
+			--env DOCKER_REGISTRY_USERNAME)
+		DOCKER_REGISTRY_PASSWORD=$(get_config_value \
+			--provider '.providers["assets-repository"].setup.password' \
+			--env DOCKER_REGISTRY_PASSWORD)
+
+		# The asset url comes from the build, the credentials from the platform
+		# team: they only go to the registry they were issued for.
+		registry_server=$(get_config_value \
+			--provider '.providers["assets-repository"].setup.server' \
+			--env DOCKER_REGISTRY_SERVER)
+		registry_server="${registry_server#https://}"
+		registry_server="${registry_server%%/*}"
+		asset_host="${asset_url%%/*}"
+
+		if [ -z "$DOCKER_REGISTRY_USERNAME" ] || [ -z "$DOCKER_REGISTRY_PASSWORD" ]; then
+			DOCKER_REGISTRY_USERNAME=""
+			DOCKER_REGISTRY_PASSWORD=""
+			echo "   ⚠️  registry_auth=none: no credentials in the assets-repository provider, the image must be public"
+		elif [ -z "$registry_server" ] || [ "$registry_server" != "$asset_host" ]; then
+			DOCKER_REGISTRY_USERNAME=""
+			DOCKER_REGISTRY_PASSWORD=""
+			echo "   ⚠️  registry_auth=none: the image is in '$asset_host', not in the assets repository ('${registry_server:-not configured}'), so its credentials are not sent and the image must be public"
+		else
+			echo "   ✅ registry_auth=credentials (username=$DOCKER_REGISTRY_USERNAME)"
+		fi
+		;;
+
+	*)
+		echo "   ❌ registry.azure_registry_auth must be 'credentials' or 'managed_identity', got '$registry_auth'"
+		echo ""
+		exit 1
+		;;
+	esac
+
+	container_port=$(get_config_value \
+		--provider '.providers["scope-configurations"].runtime.container_port' \
+		--env CONTAINER_PORT \
+		--default "8080")
+
+	echo "   ✅ registry=$DOCKER_REGISTRY_URL"
+	echo "   ✅ image=$DOCKER_IMAGE"
+	echo "   ✅ container_port=$container_port"
+	;;
+
+*)
+	echo "   ❌ Unknown IMAGE_SOURCE '$IMAGE_SOURCE'"
+	echo ""
+	echo "  🔧 How to fix:"
+	echo "    • Use one of: asset, placeholder"
+	echo ""
+	exit 1
+	;;
+esac
+
+echo ""
+
+TOFU_VARIABLES=$(echo "${TOFU_VARIABLES:-"{}"}" | jq \
+	--arg docker_image "$DOCKER_IMAGE" \
+	--arg docker_registry_url "$DOCKER_REGISTRY_URL" \
+	--arg docker_registry_username "$DOCKER_REGISTRY_USERNAME" \
+	--arg docker_registry_password "$DOCKER_REGISTRY_PASSWORD" \
+	--arg registry_identity_id "$REGISTRY_IDENTITY_ID" \
+	--arg registry_identity_client_id "$REGISTRY_IDENTITY_CLIENT_ID" \
+	--argjson container_port "$container_port" \
+	'. + {
+		docker_image: $docker_image,
+		docker_registry_url: $docker_registry_url,
+		docker_registry_username: $docker_registry_username,
+		docker_registry_password: $docker_registry_password,
+		registry_identity_id: $registry_identity_id,
+		registry_identity_client_id: $registry_identity_client_id,
+		container_port: $container_port
+	}')
+
+export TOFU_VARIABLES
 export DOCKER_IMAGE
+export DOCKER_REGISTRY_URL
+export IMAGE_SOURCE

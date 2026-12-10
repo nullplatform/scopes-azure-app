@@ -1,189 +1,140 @@
 #!/usr/bin/env bats
-# =============================================================================
-# Unit tests for docker_setup script
-#
-# Requirements:
-#   - bats-core: brew install bats-core
-#   - jq: brew install jq
-#
-# Run tests:
-#   bats tests/scripts/docker_setup_test.bats
-#
-# Or run all tests:
-#   bats tests/scripts/*.bats
-# =============================================================================
+# Unit tests for deployment/scripts/docker_setup
 
-# Setup - runs before each test
+load ../resources/test_helper
+
 setup() {
-  # Get the directory of the test file
-  TEST_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")" && pwd)"
-  PROJECT_DIR="$(cd "$TEST_DIR/../.." && pwd)"
-  PROJECT_ROOT="$(cd "$TEST_DIR/../../../.." && pwd)"
-
-  # Load shared test utilities
-  source "$PROJECT_ROOT/testing/assertions.sh"
-
-  SCRIPT_PATH="$PROJECT_DIR/scripts/docker_setup"
-
-  # Load CONTEXT from test resources
-  export CONTEXT=$(cat "$PROJECT_DIR/tests/resources/context.json")
+  common_setup
+  export TOFU_VARIABLES='{"app_name":"my-app"}'
 }
+teardown() { common_teardown; }
 
-# Teardown - runs after each test
-teardown() {
-  unset CONTEXT
-  unset DOCKER_REGISTRY_URL
-  unset DOCKER_REGISTRY_USERNAME
-  unset DOCKER_REGISTRY_PASSWORD
-}
-
-# =============================================================================
-# Helper functions
-# =============================================================================
 run_docker_setup() {
-  source "$SCRIPT_PATH"
+  source "$PROJECT_DIR/scripts/docker_setup" >/dev/null
 }
 
-# =============================================================================
-# Test: Validation success messages
-# =============================================================================
-@test "Should display validation header message" {
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "0"
-  assert_contains "$output" "🔍 Validating Docker registry configuration..."
-}
-
-@test "Should display success message when all values are set" {
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "0"
-  assert_contains "$output" "✨ Docker registry configured successfully"
-}
-
-@test "Should display variable values when validation passes" {
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "0"
-  assert_contains "$output" "✅ DOCKER_REGISTRY_URL=https://testregistry.azurecr.io"
-  assert_contains "$output" "✅ DOCKER_REGISTRY_USERNAME=test-registry-user"
-  assert_contains "$output" "✅ DOCKER_REGISTRY_PASSWORD=****"
-  assert_contains "$output" "✅ DOCKER_IMAGE=tools/automation:v1.0.0"
-}
-
-# =============================================================================
-# Test: Context value extraction
-# =============================================================================
-@test "Should extract DOCKER_REGISTRY_URL from context with https prefix" {
+@test "docker_setup: splits the asset url into registry and image" {
   run_docker_setup
 
-  assert_equal "$DOCKER_REGISTRY_URL" "https://testregistry.azurecr.io"
-}
-
-@test "Should extract DOCKER_REGISTRY_USERNAME from context" {
-  run_docker_setup
-
-  assert_equal "$DOCKER_REGISTRY_USERNAME" "test-registry-user"
-}
-
-@test "Should extract DOCKER_REGISTRY_PASSWORD from context" {
-  run_docker_setup
-
-  assert_equal "$DOCKER_REGISTRY_PASSWORD" "test-registry-password"
-}
-
-# =============================================================================
-# Test: Context-derived variables - Validation errors
-# =============================================================================
-@test "Should fail when server is missing from context" {
-  export CONTEXT=$(echo "$CONTEXT" | jq 'del(.providers["assets-repository"].setup.server)')
-
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "1"
-  assert_contains "$output" "❌ DOCKER_REGISTRY_SERVER could not be resolved from providers"
-  assert_contains "$output" "💡 Possible causes:"
-  assert_contains "$output" "Verify that you have a Docker server asset provider provider linked to this scope."
-  assert_contains "$output" "• server"
-}
-
-@test "Should fail when username is missing from context" {
-  export CONTEXT=$(echo "$CONTEXT" | jq 'del(.providers["assets-repository"].setup.username)')
-
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "1"
-  assert_contains "$output" "❌ DOCKER_REGISTRY_USERNAME could not be resolved from providers"
-  assert_contains "$output" "💡 Possible causes:"
-  assert_contains "$output" "• username"
-}
-
-@test "Should fail when password is missing from context" {
-  export CONTEXT=$(echo "$CONTEXT" | jq 'del(.providers["assets-repository"].setup.password)')
-
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "1"
-  assert_contains "$output" "❌ DOCKER_REGISTRY_PASSWORD could not be resolved from providers"
-  assert_contains "$output" "💡 Possible causes:"
-  assert_contains "$output" "• password"
-}
-
-@test "Should fail when assets-repository provider is missing from context" {
-  export CONTEXT=$(echo "$CONTEXT" | jq 'del(.providers["assets-repository"])')
-
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "1"
-  assert_contains "$output" "❌ DOCKER_REGISTRY_SERVER could not be resolved from providers"
-  assert_contains "$output" "❌ DOCKER_REGISTRY_USERNAME could not be resolved from providers"
-  assert_contains "$output" "❌ DOCKER_REGISTRY_PASSWORD could not be resolved from providers"
-  assert_contains "$output" "💡 Possible causes:"
-  assert_contains "$output" "Verify that you have a Docker server asset provider provider linked to this scope."
-}
-
-@test "Should list all missing fields when multiple are absent" {
-  export CONTEXT=$(echo "$CONTEXT" | jq 'del(.providers["assets-repository"].setup.server, .providers["assets-repository"].setup.username)')
-
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "1"
-  assert_contains "$output" "• server"
-  assert_contains "$output" "• username"
-}
-
-# =============================================================================
-# Test: Environment variable exports
-# =============================================================================
-@test "Should export DOCKER_REGISTRY_URL" {
-  run_docker_setup
-
-  assert_equal "$DOCKER_REGISTRY_URL" "https://testregistry.azurecr.io"
-}
-
-@test "Should export DOCKER_REGISTRY_USERNAME" {
-  run_docker_setup
-
-  assert_equal "$DOCKER_REGISTRY_USERNAME" "test-registry-user"
-}
-
-@test "Should export DOCKER_REGISTRY_PASSWORD" {
-  run_docker_setup
-
-  assert_equal "$DOCKER_REGISTRY_PASSWORD" "test-registry-password"
-}
-
-# =============================================================================
-# Test: Docker image extraction
-# =============================================================================
-@test "Should extract DOCKER_IMAGE from asset URL with registry server stripped" {
-  run_docker_setup
-
+  assert_equal "$DOCKER_REGISTRY_URL" "https://myregistry.azurecr.io"
   assert_equal "$DOCKER_IMAGE" "tools/automation:v1.0.0"
+  assert_equal "$(tofu_variable .docker_registry_url)" "https://myregistry.azurecr.io"
+  assert_equal "$(tofu_variable .docker_image)" "tools/automation:v1.0.0"
+  assert_equal "$(tofu_variable .app_name)" "my-app"
 }
 
-@test "Should export DOCKER_IMAGE" {
+@test "docker_setup: pulls with the assets repository credentials" {
   run_docker_setup
 
-  assert_equal "$DOCKER_IMAGE" "tools/automation:v1.0.0"
+  assert_equal "$(tofu_variable .docker_registry_username)" "test-registry-user"
+  assert_equal "$(tofu_variable .docker_registry_password)" "test-registry-password"
+  assert_equal "$(tofu_variable .registry_identity_client_id)" ""
+}
+
+@test "docker_setup: credentials are not sent to a registry other than the assets repository" {
+  CONTEXT=$(echo "$CONTEXT" | jq '.asset.url = "evil.example.com/tools/automation:v1.0.0"')
+
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup" && echo "$TOFU_VARIABLES"'
+
+  assert_equal "$status" "0"
+  assert_contains "$output" "its credentials are not sent"
+  assert_contains "$output" '"docker_registry_url": "https://evil.example.com"'
+  assert_contains "$output" '"docker_registry_username": ""'
+  assert_contains "$output" '"docker_registry_password": ""'
+}
+
+@test "docker_setup: credentials without a configured registry server are not sent" {
+  CONTEXT=$(echo "$CONTEXT" | jq 'del(.providers["assets-repository"].setup.server)')
+
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup" && echo "$TOFU_VARIABLES"'
+
+  assert_equal "$status" "0"
+  assert_contains "$output" '"docker_registry_username": ""'
+}
+
+@test "docker_setup: never prints the registry password" {
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup"'
+
+  assert_equal "$status" "0"
+  [[ "$output" != *"test-registry-password"* ]]
+}
+
+@test "docker_setup: without credentials the image is treated as public" {
+  CONTEXT=$(echo "$CONTEXT" | jq 'del(.providers["assets-repository"])')
+
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup" && echo "$TOFU_VARIABLES"'
+
+  assert_equal "$status" "0"
+  assert_contains "$output" "registry_auth=none"
+  assert_contains "$output" '"docker_registry_username": ""'
+}
+
+@test "docker_setup: a release listens on 8080 unless configured" {
+  run_docker_setup
+  assert_equal "$(tofu_variable .container_port)" "8080"
+
+  set_scope_configuration '{"runtime":{"container_port":3000}}'
+  run_docker_setup
+  assert_equal "$(tofu_variable .container_port)" "3000"
+}
+
+@test "docker_setup: managed identity replaces the credentials" {
+  set_scope_configuration '{"registry":{"azure_registry_auth":"managed_identity","azure_registry_identity_id":"/id/pull","azure_registry_identity_client_id":"client-123"}}'
+
+  run_docker_setup
+
+  assert_equal "$(tofu_variable .registry_identity_id)" "/id/pull"
+  assert_equal "$(tofu_variable .registry_identity_client_id)" "client-123"
+  assert_equal "$(tofu_variable .docker_registry_username)" ""
+  assert_equal "$(tofu_variable .docker_registry_password)" ""
+}
+
+@test "docker_setup: managed identity without the identity fails" {
+  set_scope_configuration '{"registry":{"azure_registry_auth":"managed_identity"}}'
+
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup"'
+
+  assert_equal "$status" "1"
+  assert_contains "$output" "registry.azure_registry_identity_id"
+  assert_contains "$output" "AcrPull"
+}
+
+@test "docker_setup: rejects an unknown registry authentication" {
+  set_scope_configuration '{"registry":{"azure_registry_auth":"token"}}'
+
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup"'
+
+  assert_equal "$status" "1"
+  assert_contains "$output" "must be 'credentials' or 'managed_identity', got 'token'"
+}
+
+@test "docker_setup: a deployment without an image fails with the fix" {
+  CONTEXT=$(echo "$CONTEXT" | jq 'del(.asset)')
+
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup"'
+
+  assert_equal "$status" "1"
+  assert_contains "$output" "The deployment has no container image"
+  assert_contains "$output" "np asset push --type docker-image"
+}
+
+@test "docker_setup: placeholder needs no asset, no credentials and no port" {
+  export IMAGE_SOURCE=placeholder
+  CONTEXT=$(echo "$CONTEXT" | jq 'del(.asset)')
+
+  run_docker_setup
+
+  assert_equal "$(tofu_variable .docker_registry_url)" "https://mcr.microsoft.com"
+  assert_equal "$(tofu_variable .docker_image)" "appsvc/staticsite:latest"
+  assert_equal "$(tofu_variable .docker_registry_username)" ""
+  assert_equal "$(tofu_variable .container_port)" "null"
+}
+
+@test "docker_setup: rejects an unknown image source" {
+  export IMAGE_SOURCE=latest
+
+  run bash -c 'source "$PROJECT_DIR/scripts/docker_setup"'
+
+  assert_equal "$status" "1"
+  assert_contains "$output" "Unknown IMAGE_SOURCE 'latest'"
 }

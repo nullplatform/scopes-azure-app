@@ -7,8 +7,8 @@
 mock_provider "azurerm" {
   mock_resource "azurerm_linux_web_app" {
     defaults = {
-      id               = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg/providers/Microsoft.Web/sites/my-test-app"
-      default_hostname = "my-test-app.azurewebsites.net"
+      id                             = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg/providers/Microsoft.Web/sites/my-test-app"
+      default_hostname               = "my-test-app.azurewebsites.net"
       outbound_ip_addresses          = "1.2.3.4,5.6.7.8"
       outbound_ip_address_list       = ["1.2.3.4", "5.6.7.8"]
       possible_outbound_ip_addresses = "1.2.3.4,5.6.7.8,9.10.11.12"
@@ -37,8 +37,8 @@ mock_provider "azurerm" {
 
   mock_resource "azurerm_application_insights" {
     defaults = {
-      id                 = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg/providers/microsoft.insights/components/my-test-app-insights"
-      connection_string  = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+      id                  = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg/providers/microsoft.insights/components/my-test-app-insights"
+      connection_string   = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
       instrumentation_key = "00000000-0000-0000-0000-000000000000"
     }
   }
@@ -119,7 +119,7 @@ variables {
   app_name            = "my-test-app"
   docker_image        = "nginx:latest"
   sku_name            = "P1v3"
-  resource_tags       = {
+  resource_tags = {
     Environment = "test"
     Team        = "platform"
   }
@@ -195,8 +195,8 @@ run "core_app_settings_include_base_settings" {
     error_message = "App settings should include WEBSITES_ENABLE_APP_SERVICE_STORAGE"
   }
   assert {
-    condition     = local.base_app_settings["DOCKER_ENABLE_CI"] == "true"
-    error_message = "App settings should include DOCKER_ENABLE_CI"
+    condition     = !contains(keys(local.app_settings), "DOCKER_ENABLE_CI")
+    error_message = "Images change through deployments only: no registry webhook"
   }
 }
 
@@ -616,9 +616,9 @@ run "slot_docker_image_defaults_to_production" {
 run "slot_docker_image_can_be_different" {
   command = plan
   variables {
-    enable_staging_slot   = true
-    docker_image          = "myapp:v1.0.0"
-    staging_docker_image  = "myapp:v2.0.0"
+    enable_staging_slot  = true
+    docker_image         = "myapp:v1.0.0"
+    staging_docker_image = "myapp:v2.0.0"
   }
   assert {
     condition     = local.staging_docker_image == "myapp:v2.0.0"
@@ -653,8 +653,8 @@ run "effective_docker_image_uses_var_when_preserve_disabled" {
     preserve_production_image = false
   }
   assert {
-    condition     = local.effective_docker_image == "myapp:v2.0.0"
-    error_message = "effective_docker_image should use var.docker_image when preserve is disabled"
+    condition     = local.production_container.image == "myapp:v2.0.0"
+    error_message = "The production image should be var.docker_image when preserve is disabled"
   }
 }
 
@@ -665,8 +665,8 @@ run "effective_docker_image_uses_var_when_no_backend_config" {
     preserve_production_image = true
   }
   assert {
-    condition     = local.effective_docker_image == "myapp:v2.0.0"
-    error_message = "effective_docker_image should use var.docker_image when no backend config (no state to read)"
+    condition     = local.production_container.image == "myapp:v2.0.0"
+    error_message = "The production image should be var.docker_image when no backend config (no state to read)"
   }
 }
 
@@ -700,8 +700,103 @@ run "production_uses_effective_docker_image" {
     docker_image = "myapp:v2.0.0"
   }
   assert {
-    condition     = azurerm_linux_web_app.main.site_config[0].application_stack[0].docker_image_name == local.effective_docker_image
-    error_message = "Production slot should use local.effective_docker_image"
+    condition     = azurerm_linux_web_app.main.site_config[0].application_stack[0].docker_image_name == local.production_container.image
+    error_message = "Production should run local.production_container.image"
+  }
+}
+
+run "production_container_is_the_release_without_preserve" {
+  command = plan
+  variables {
+    docker_image             = "myapp:v2.0.0"
+    docker_registry_url      = "https://myregistry.azurecr.io"
+    docker_registry_username = "user"
+    docker_registry_password = "pass"
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.site_config[0].application_stack[0].docker_registry_url == "https://myregistry.azurecr.io"
+    error_message = "Production pulls from the release's registry"
+  }
+  assert {
+    condition     = nonsensitive(azurerm_linux_web_app.main.site_config[0].application_stack[0].docker_registry_username) == "user"
+    error_message = "Production pulls with the release's credentials"
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.site_config[0].container_registry_use_managed_identity == false
+    error_message = "Credentials and the pull identity are exclusive"
+  }
+}
+
+run "registry_identity_replaces_credentials" {
+  command = plan
+  variables {
+    docker_registry_username    = "user"
+    docker_registry_password    = "pass"
+    registry_identity_id        = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/shared-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/pull"
+    registry_identity_client_id = "11111111-1111-1111-1111-111111111111"
+    enable_system_identity      = false
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.site_config[0].container_registry_use_managed_identity == true
+    error_message = "The app pulls with the identity"
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.site_config[0].container_registry_managed_identity_client_id == "11111111-1111-1111-1111-111111111111"
+    error_message = "The app pulls with the configured identity's client id"
+  }
+  assert {
+    condition     = local.production_container.registry_username == null && local.production_container.registry_password == null
+    error_message = "No credentials reach the app when it pulls with an identity"
+  }
+  assert {
+    condition     = contains(azurerm_linux_web_app.main.identity[0].identity_ids, var.registry_identity_id)
+    error_message = "The pull identity must be attached to the app"
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.identity[0].type == "UserAssigned"
+    error_message = "Only the pull identity is attached when the system identity is off"
+  }
+}
+
+run "container_port_sets_websites_port" {
+  command = plan
+  variables {
+    container_port = 8080
+  }
+  assert {
+    condition     = nonsensitive(local.app_settings["WEBSITES_PORT"]) == "8080"
+    error_message = "container_port becomes WEBSITES_PORT"
+  }
+}
+
+run "container_port_null_leaves_websites_port_unset" {
+  command = plan
+  assert {
+    condition     = !contains(nonsensitive(keys(local.app_settings)), "WEBSITES_PORT")
+    error_message = "Without container_port App Service detects the port (the placeholder image)"
+  }
+}
+
+run "application_parameter_wins_over_container_port" {
+  command = plan
+  variables {
+    container_port = 8080
+    parameter_json = "{\"WEBSITES_PORT\":\"3000\"}"
+  }
+  assert {
+    condition     = nonsensitive(local.app_settings["WEBSITES_PORT"]) == "3000"
+    error_message = "A WEBSITES_PORT parameter of the application wins"
+  }
+}
+
+run "production_app_settings_are_the_release_ones_without_preserve" {
+  command = plan
+  variables {
+    parameter_json = "{\"FOO\":\"bar\"}"
+  }
+  assert {
+    condition     = nonsensitive(azurerm_linux_web_app.main.app_settings["FOO"]) == "bar"
+    error_message = "Without preserve production takes the release's app settings"
   }
 }
 
@@ -966,8 +1061,8 @@ run "insights_log_analytics_default_name" {
 run "insights_log_analytics_custom_name" {
   command = plan
   variables {
-    enable_application_insights    = true
-    log_analytics_workspace_name   = "custom-logs"
+    enable_application_insights  = true
+    log_analytics_workspace_name = "custom-logs"
   }
   assert {
     condition     = azurerm_log_analytics_workspace.main[0].name == "custom-logs"
@@ -1062,19 +1157,72 @@ run "diagnostics_staging_slot_created_when_both_enabled" {
 run "autoscaling_disabled_by_default" {
   command = plan
   assert {
-    condition     = length(azurerm_monitor_autoscale_setting.main) == 0
-    error_message = "Autoscaling should not be created by default"
+    condition     = length(azurerm_monitor_autoscale_setting.main.profile[0].rule) == 0
+    error_message = "Without autoscaling the profile has no rules"
+  }
+  assert {
+    condition = (
+      azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].minimum == 1 &&
+      azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].default == 1 &&
+      azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].maximum == 1
+    )
+    error_message = "Without autoscaling the profile pins the count to instance_count"
   }
 }
 
-run "autoscaling_created_when_enabled" {
+run "fixed_instance_count_pins_the_capacity" {
+  command = plan
+  variables {
+    instance_count = 3
+  }
+  assert {
+    condition = (
+      azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].minimum == 3 &&
+      azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].default == 3 &&
+      azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].maximum == 3
+    )
+    error_message = "A fixed scope runs exactly instance_count instances"
+  }
+  assert {
+    condition     = azurerm_service_plan.main.worker_count == 3
+    error_message = "The plan is created with instance_count workers"
+  }
+}
+
+run "autoscaling_cpu_rules_when_enabled" {
   command = plan
   variables {
     enable_autoscaling = true
   }
   assert {
-    condition     = length(azurerm_monitor_autoscale_setting.main) == 1
-    error_message = "Autoscaling should be created when enabled"
+    condition     = length(azurerm_monitor_autoscale_setting.main.profile[0].rule) == 2
+    error_message = "Autoscaling scales on CPU only unless memory scaling is enabled"
+  }
+}
+
+run "autoscaling_memory_rules_when_enabled" {
+  command = plan
+  variables {
+    enable_autoscaling        = true
+    enable_memory_autoscaling = true
+  }
+  assert {
+    condition     = length(azurerm_monitor_autoscale_setting.main.profile[0].rule) == 4
+    error_message = "Memory scaling adds a scale-out and a scale-in rule"
+  }
+}
+
+run "autoscaling_ignores_instance_count" {
+  command = plan
+  variables {
+    enable_autoscaling      = true
+    autoscale_min_instances = 2
+    autoscale_max_instances = 6
+    instance_count          = 9
+  }
+  assert {
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].maximum == 6
+    error_message = "With autoscaling the capacity comes from the autoscale range"
   }
 }
 
@@ -1084,7 +1232,7 @@ run "autoscaling_min_instances_default" {
     enable_autoscaling = true
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].capacity[0].minimum == 1
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].minimum == 1
     error_message = "Autoscale min instances should default to 1"
   }
 }
@@ -1095,41 +1243,41 @@ run "autoscaling_max_instances_default" {
     enable_autoscaling = true
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].capacity[0].maximum == 10
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].maximum == 10
     error_message = "Autoscale max instances should default to 10"
   }
 }
 
-run "autoscaling_default_instances_default" {
+run "autoscaling_default_instances_is_the_minimum" {
   command = plan
   variables {
-    enable_autoscaling = true
+    enable_autoscaling      = true
+    autoscale_min_instances = 2
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].capacity[0].default == 2
-    error_message = "Autoscale default instances should default to 2"
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].default == 2
+    error_message = "Without metrics the autoscale engine falls back to the minimum"
   }
 }
 
 run "autoscaling_custom_capacity" {
   command = plan
   variables {
-    enable_autoscaling          = true
-    autoscale_min_instances     = 3
-    autoscale_max_instances     = 20
-    autoscale_default_instances = 5
+    enable_autoscaling      = true
+    autoscale_min_instances = 3
+    autoscale_max_instances = 20
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].capacity[0].minimum == 3
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].minimum == 3
     error_message = "Autoscale min instances should be 3"
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].capacity[0].maximum == 20
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].maximum == 20
     error_message = "Autoscale max instances should be 20"
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].capacity[0].default == 5
-    error_message = "Autoscale default instances should be 5"
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].capacity[0].default == 3
+    error_message = "Autoscale default instances should be the minimum"
   }
 }
 
@@ -1139,7 +1287,7 @@ run "autoscaling_cpu_scale_out_threshold_default" {
     enable_autoscaling = true
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[0].metric_trigger[0].threshold == 70
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[0].metric_trigger[0].threshold == 70
     error_message = "CPU scale out threshold should default to 70"
   }
 }
@@ -1150,7 +1298,7 @@ run "autoscaling_cpu_scale_in_threshold_default" {
     enable_autoscaling = true
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[1].metric_trigger[0].threshold == 30
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[1].metric_trigger[0].threshold == 30
     error_message = "CPU scale in threshold should default to 30"
   }
 }
@@ -1158,10 +1306,11 @@ run "autoscaling_cpu_scale_in_threshold_default" {
 run "autoscaling_memory_scale_out_threshold_default" {
   command = plan
   variables {
-    enable_autoscaling = true
+    enable_autoscaling        = true
+    enable_memory_autoscaling = true
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[2].metric_trigger[0].threshold == 75
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[2].metric_trigger[0].threshold == 75
     error_message = "Memory scale out threshold should default to 75"
   }
 }
@@ -1169,10 +1318,11 @@ run "autoscaling_memory_scale_out_threshold_default" {
 run "autoscaling_memory_scale_in_threshold_default" {
   command = plan
   variables {
-    enable_autoscaling = true
+    enable_autoscaling        = true
+    enable_memory_autoscaling = true
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[3].metric_trigger[0].threshold == 40
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[3].metric_trigger[0].threshold == 40
     error_message = "Memory scale in threshold should default to 40"
   }
 }
@@ -1181,25 +1331,26 @@ run "autoscaling_custom_thresholds" {
   command = plan
   variables {
     enable_autoscaling         = true
+    enable_memory_autoscaling  = true
     cpu_scale_out_threshold    = 80
     cpu_scale_in_threshold     = 20
     memory_scale_out_threshold = 85
     memory_scale_in_threshold  = 30
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[0].metric_trigger[0].threshold == 80
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[0].metric_trigger[0].threshold == 80
     error_message = "CPU scale out threshold should be 80"
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[1].metric_trigger[0].threshold == 20
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[1].metric_trigger[0].threshold == 20
     error_message = "CPU scale in threshold should be 20"
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[2].metric_trigger[0].threshold == 85
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[2].metric_trigger[0].threshold == 85
     error_message = "Memory scale out threshold should be 85"
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[3].metric_trigger[0].threshold == 30
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[3].metric_trigger[0].threshold == 30
     error_message = "Memory scale in threshold should be 30"
   }
 }
@@ -1210,7 +1361,7 @@ run "autoscaling_scale_out_cooldown_default" {
     enable_autoscaling = true
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[0].scale_action[0].cooldown == "PT5M"
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[0].scale_action[0].cooldown == "PT5M"
     error_message = "Scale out cooldown should default to PT5M"
   }
 }
@@ -1221,7 +1372,7 @@ run "autoscaling_scale_in_cooldown_default" {
     enable_autoscaling = true
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[1].scale_action[0].cooldown == "PT10M"
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[1].scale_action[0].cooldown == "PT10M"
     error_message = "Scale in cooldown should default to PT10M"
   }
 }
@@ -1234,11 +1385,11 @@ run "autoscaling_custom_cooldowns" {
     scale_in_cooldown  = "PT15M"
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[0].scale_action[0].cooldown == "PT10M"
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[0].scale_action[0].cooldown == "PT10M"
     error_message = "Scale out cooldown should be PT10M"
   }
   assert {
-    condition     = azurerm_monitor_autoscale_setting.main[0].profile[0].rule[1].scale_action[0].cooldown == "PT15M"
+    condition     = azurerm_monitor_autoscale_setting.main.profile[0].rule[1].scale_action[0].cooldown == "PT15M"
     error_message = "Scale in cooldown should be PT15M"
   }
 }
@@ -1249,7 +1400,7 @@ run "autoscaling_no_notifications_by_default" {
     enable_autoscaling = true
   }
   assert {
-    condition     = length(azurerm_monitor_autoscale_setting.main[0].notification) == 0
+    condition     = length(azurerm_monitor_autoscale_setting.main.notification) == 0
     error_message = "Autoscaling should not have notifications by default"
   }
 }
@@ -1261,7 +1412,7 @@ run "autoscaling_notifications_when_emails_provided" {
     autoscale_notification_emails = ["ops@example.com", "dev@example.com"]
   }
   assert {
-    condition     = length(azurerm_monitor_autoscale_setting.main[0].notification) == 1
+    condition     = length(azurerm_monitor_autoscale_setting.main.notification) == 1
     error_message = "Autoscaling should have notifications when emails provided"
   }
 }
@@ -1396,8 +1547,8 @@ run "auto_heal_min_process_time_default" {
 run "auto_heal_min_process_time_custom" {
   command = plan
   variables {
-    enable_auto_heal            = true
-    auto_heal_min_process_time  = "00:05:00"
+    enable_auto_heal           = true
+    auto_heal_min_process_time = "00:05:00"
   }
   assert {
     condition     = azurerm_linux_web_app.main.site_config[0].auto_heal_setting[0].action[0].minimum_process_execution_time == "00:05:00"
@@ -1636,8 +1787,8 @@ run "alerts_action_group_requires_emails" {
 run "alerts_action_group_created_with_emails" {
   command = plan
   variables {
-    enable_alerts           = true
-    alert_email_recipients  = ["ops@example.com"]
+    enable_alerts          = true
+    alert_email_recipients = ["ops@example.com"]
   }
   assert {
     condition     = length(azurerm_monitor_action_group.main) == 1
@@ -1815,4 +1966,12 @@ run "output_identity_principal_null_when_disabled" {
     condition     = output.app_service_identity_principal_id == null
     error_message = "app_service_identity_principal_id should be null when identity is disabled"
   }
+}
+
+run "health_check_path_must_be_a_path" {
+  command = plan
+  variables {
+    health_check_path = "@evil.example.com/"
+  }
+  expect_failures = [var.health_check_path]
 }

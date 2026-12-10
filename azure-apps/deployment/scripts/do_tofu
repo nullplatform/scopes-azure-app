@@ -1,59 +1,73 @@
 #!/bin/bash
+# =============================================================================
+# Run OpenTofu on the scope's modules.
+#
+# TOFU_ACTION (workflow configuration): apply, destroy or skip. After an apply
+# the outputs are exported as TOFU_OUTPUTS for the steps that follow.
+# =============================================================================
+
 set -euo pipefail
 
 TOFU_ACTION="${TOFU_ACTION:-apply}"
 
-echo "📝 Running tofu $TOFU_ACTION for deployment: $DEPLOYMENT_ID"
-echo "📋 App Service: $APP_NAME"
+if [ "$TOFU_ACTION" = "skip" ]; then
+	echo "⏭️  Skipping OpenTofu: this action changes nothing in Azure"
+	export TOFU_OUTPUTS="{}"
+	# Sourced by the workflow engine, executed by the tests: works either way.
+	# shellcheck disable=SC2317
+	return 0 2>/dev/null || exit 0
+fi
+
+echo "📝 Running tofu $TOFU_ACTION for scope $SCOPE_ID (App Service $APP_NAME)"
 
 TOFU_SOURCE="${TOFU_PATH:-$SERVICE_PATH/deployment/modules}"
 
-echo "📋 Source modules: $TOFU_SOURCE"
-echo "📋 Working directory: $TF_WORKING_DIR"
-
-# Verify source directory exists
-if [ ! -d "$TOFU_SOURCE" ]; then
-    echo "❌ Source directory does not exist: $TOFU_SOURCE"
-    exit 1
+if ! ls "$TOFU_SOURCE"/*.tf >/dev/null 2>&1; then
+	echo "   ❌ No .tf files found in $TOFU_SOURCE"
+	exit 1
 fi
 
-# Copy tofu files to working directory
-echo "📋 Copying terraform files..."
-if ls "$TOFU_SOURCE"/*.tf 1>/dev/null 2>&1; then
-    cp -r "$TOFU_SOURCE"/*.tf "$TF_WORKING_DIR/"
-    echo "   ✅ Copied $(ls "$TOFU_SOURCE"/*.tf | wc -l | tr -d ' ') .tf files"
-else
-    echo "   ❌ No .tf files found in $TOFU_SOURCE"
-    exit 1
-fi
-cp -r "$TOFU_SOURCE"/scripts "$TF_WORKING_DIR/" 2>/dev/null || true
+# A clean copy on every run: a file left by a previous version of the scope
+# must not be applied.
+rm -f "$TF_WORKING_DIR"/*.tf
+cp "$TOFU_SOURCE"/*.tf "$TF_WORKING_DIR/"
 
-# Copy custom modules (provider overrides for testing)
+# Extra modules: provider overrides in tests, customer additions in overrides.
 if [ -n "${CUSTOM_TOFU_MODULES:-}" ]; then
-    IFS=',' read -ra modules <<< "$CUSTOM_TOFU_MODULES"
-    for module in "${modules[@]}"; do
-        if [ -d "$module" ]; then
-            echo "📋 Adding custom module: $module"
-            cp -r "$module"/*.tf "$TF_WORKING_DIR/" 2>/dev/null || true
-        fi
-    done
+	IFS=',' read -ra modules <<<"$CUSTOM_TOFU_MODULES"
+	for module in "${modules[@]}"; do
+		if [ -d "$module" ]; then
+			echo "📋 Adding custom module: $module"
+			cp "$module"/*.tf "$TF_WORKING_DIR/" 2>/dev/null || true
+		fi
+	done
 fi
 
-# Generate tfvars from TOFU_VARIABLES
+# The variables carry registry credentials and application secrets: the file
+# is owner-only and removed whatever tofu does.
 TOFU_VAR_FILE="$OUTPUT_DIR/tofu.tfvars.json"
-echo "$TOFU_VARIABLES" > "$TOFU_VAR_FILE"
+(umask 077 && echo "$TOFU_VARIABLES" >"$TOFU_VAR_FILE")
 
-# Run tofu
-echo "📝 Initializing tofu..."
-tofu -chdir="$TF_WORKING_DIR" init -input=false $TOFU_INIT_VARIABLES
+run_tofu() {
+	# TOFU_INIT_VARIABLES intentionally unquoted: several -backend-config flags.
+	# shellcheck disable=SC2086
+	tofu -chdir="$TF_WORKING_DIR" init -input=false -reconfigure $TOFU_INIT_VARIABLES &&
+		tofu -chdir="$TF_WORKING_DIR" "$TOFU_ACTION" -input=false -auto-approve -var-file="$TOFU_VAR_FILE"
+}
 
-# Blue-green deployment image preservation is handled directly in Terraform
-# via the terraform_remote_state data source when preserve_production_image=true
-if [ "${PRESERVE_PRODUCTION_IMAGE:-false}" = "true" ]; then
-    echo "🔵 Blue-green mode: Terraform will preserve current production image and deploy new image to staging"
+run_tofu && tofu_exit_code=0 || tofu_exit_code=$?
+rm -f "$TOFU_VAR_FILE"
+
+if [ "$tofu_exit_code" -ne 0 ]; then
+	echo "❌ tofu $TOFU_ACTION failed"
+	exit "$tofu_exit_code"
 fi
 
-echo "📝 Running tofu $TOFU_ACTION..."
-tofu -chdir="$TF_WORKING_DIR" "$TOFU_ACTION" -auto-approve -var-file="$TOFU_VAR_FILE"
+TOFU_OUTPUTS="{}"
+if [ "$TOFU_ACTION" = "apply" ]; then
+	# Sensitive outputs (credentials, app settings) stay in the state.
+	TOFU_OUTPUTS=$(tofu -chdir="$TF_WORKING_DIR" output -json | jq -c 'with_entries(select(.value.sensitive | not)) | map_values(.value)')
+fi
+export TOFU_OUTPUTS
 
-echo "✅ Tofu $TOFU_ACTION completed successfully"
+echo "✅ tofu $TOFU_ACTION completed successfully"

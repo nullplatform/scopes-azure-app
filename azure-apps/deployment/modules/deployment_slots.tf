@@ -27,6 +27,9 @@ resource "azurerm_linux_web_app_slot" "staging" {
       docker_registry_username = local.docker_registry_username
       docker_registry_password = local.docker_registry_password
     }
+
+    container_registry_use_managed_identity       = local.registry_uses_identity
+    container_registry_managed_identity_client_id = local.registry_uses_identity ? var.registry_identity_client_id : null
   }
 
   app_settings = local.staging_app_settings
@@ -36,20 +39,11 @@ resource "azurerm_linux_web_app_slot" "staging" {
     for_each = local.identity_type != null ? [1] : []
     content {
       type         = local.identity_type
-      identity_ids = length(var.user_assigned_identity_ids) > 0 ? var.user_assigned_identity_ids : null
+      identity_ids = length(local.user_assigned_identity_ids) > 0 ? local.user_assigned_identity_ids : null
     }
   }
 }
 
-# =============================================================================
-# SLOT SWAP (Promote staging to production)
-# When promote_staging_to_production is true, swaps staging with production
-# =============================================================================
-
-resource "azurerm_web_app_active_slot" "slot_swap" {
-  count = var.enable_staging_slot && var.promote_staging_to_production ? 1 : 0
-
-  slot_id = azurerm_linux_web_app_slot.staging[0].id
-
-  depends_on = [azurerm_linux_web_app_slot.staging]
-}
+# Promoting the slot is not a resource: deployment/scripts/swap_slots swaps
+# staging into production with a warm-up, and the apply that follows only
+# removes the slot.

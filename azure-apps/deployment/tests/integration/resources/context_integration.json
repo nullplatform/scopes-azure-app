@@ -136,7 +136,7 @@
       "setup": {
         "password": "mock-registry-password",
         "path": "mock-path",
-        "server": "mockregistry.azurecr.io",
+        "server": "myregistry.azurecr.io",
         "use_namespace": false,
         "username": "mock-registry-user"
       }

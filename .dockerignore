@@ -1,0 +1,18 @@
+# Only what the agent runs goes into the image.
+.git
+.github
+Dockerfile
+*.md
+**/.terraform
+**/*.tfstate*
+mise.toml
+**/tests
+**/*.tftest.hcl
+testing
+docs
+azure-apps/publish
+azure-apps/specs/requirements
+azure-apps/output
+Makefile
+.trivyignore
+.gitmodules

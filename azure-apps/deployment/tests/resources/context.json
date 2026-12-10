@@ -140,7 +140,7 @@
       "setup": {
         "password": "test-registry-password",
         "path": "test-path",
-        "server": "testregistry.azurecr.io",
+        "server": "myregistry.azurecr.io",
         "use_namespace": false,
         "username": "test-registry-user"
       }

@@ -1,143 +1,74 @@
 #!/usr/bin/env bats
-# =============================================================================
-# Unit tests for instance/list script
-#
-# Requirements:
-#   - bats-core: brew install bats-core
-#   - jq: brew install jq
-#
-# Run tests:
-#   bats azure-apps/instance/tests/scripts/list_test.bats
-# =============================================================================
+# Unit tests for instance/list
+
+load ../../../deployment/tests/resources/telemetry_helper
 
 setup() {
-  TEST_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")" && pwd)"
-  PROJECT_DIR="$(cd "$TEST_DIR/../.." && pwd)"
-  AZURE_APPS_DIR="$(cd "$PROJECT_DIR/.." && pwd)"
-  PROJECT_ROOT="$(cd "$AZURE_APPS_DIR/.." && pwd)"
-
-  source "$PROJECT_ROOT/testing/assertions.sh"
-
-  SCRIPT_PATH="$PROJECT_DIR/list"
-  MOCKS_DIR="$AZURE_APPS_DIR/deployment/tests/resources/mocks"
-  RESPONSES_DIR="$MOCKS_DIR/responses"
-
-  # Add mocks to PATH
-  export PATH="$MOCKS_DIR:$PATH"
-
-  # Set env vars (normally set by build_context)
-  export APP_NAME="tools-automation-development-tools-7"
-  export SCOPE_ID="7"
-  export APPLICATION_ID="4"
-  export DEPLOYMENT_ID="8"
-  export LIMIT="10"
-
-  # Set Azure env vars (normally from build_context via np provider list)
-  export AZURE_RESOURCE_GROUP="test-resource-group"
-  export ARM_SUBSCRIPTION_ID="test-subscription-id"
-  export AZURE_ACCESS_TOKEN="mock-azure-token"
-
-  # Configure curl mock
-  export CURL_CALL_LOG=$(mktemp)
-  export CURL_MOCK_EXIT_CODE=0
+  telemetry_setup
+  set_telemetry_environment
+  export LIMIT=10
 }
+teardown() { telemetry_teardown; }
 
-teardown() {
-  rm -f "$CURL_CALL_LOG"
-}
-
-# =============================================================================
-# Test: Azure REST API call
-# =============================================================================
-@test "Should call Azure REST API for instances" {
-  run source "$SCRIPT_PATH"
+@test "instance/list: lists the production instances" {
+  run bash "$PROJECT_DIR/list"
 
   assert_equal "$status" "0"
+  assert_equal "$(echo "$output" | jq '.results | length')" "2"
+  assert_equal "$(echo "$output" | jq -r '.results[0].id')" "instance1"
+  assert_equal "$(echo "$output" | jq -r '.results[0].state')" "Running"
+  assert_equal "$(echo "$output" | jq -r '.results[0].launch_time')" "2026-01-28T10:00:00Z"
+}
 
-  local calls
+@test "instance/list: the selector identifies scope, application, deployment and slot" {
+  run bash "$PROJECT_DIR/list"
+
+  assert_equal "$(echo "$output" | jq -c '.results[0].selector')" '{"scope_id":"7","application_id":"4","deployment_id":"8","slot":"production"}'
+}
+
+@test "instance/list: dns is the hostname Azure assigned, not one derived from the name" {
+  run bash "$PROJECT_DIR/list"
+
+  assert_equal "$(echo "$output" | jq -r '.results[0].details.dns')" "test-app-abc123.eastus2-01.azurewebsites.net"
+  assert_equal "$(echo "$output" | jq -r '.results[0].details.namespace')" "test-resource-group"
+}
+
+@test "instance/list: queries production and the staging slot with the token" {
+  run bash "$PROJECT_DIR/list"
+
   calls=$(cat "$CURL_CALL_LOG")
-  assert_contains "$calls" "/instances"
-  assert_contains "$calls" "Authorization: Bearer"
+  assert_contains "$calls" "https://management.azure.com${AZURE_RESOURCE_ID}/instances?api-version="
+  assert_contains "$calls" "https://management.azure.com${AZURE_RESOURCE_ID}/slots/staging/instances?api-version="
+  assert_contains "$calls" "Authorization: Bearer mock-azure-token"
 }
 
-# =============================================================================
-# Test: Output structure
-# =============================================================================
-@test "Should produce valid JSON output with results array" {
-  run source "$SCRIPT_PATH"
+@test "instance/list: during a blue-green deployment the staging instances are listed too" {
+  export CURL_STAGING_SLOT=true
+  export CURL_MOCK_RESPONSE="$TEST_OUTPUT_DIR/instances.json"
+  echo '{"value":[{"name":"blue","properties":{"state":"READY"}}]}' > "$CURL_MOCK_RESPONSE"
+
+  run bash "$PROJECT_DIR/list"
 
   assert_equal "$status" "0"
-
-  local has_results
-  has_results=$(echo "$output" | jq 'has("results")')
-  assert_equal "$has_results" "true"
+  assert_equal "$(echo "$output" | jq -c '[.results[].selector.slot]')" '["production","staging"]'
+  assert_equal "$(echo "$output" | jq -r '.results[1].details.dns')" "test-app-staging-abc123.eastus2-01.azurewebsites.net"
+  assert_equal "$(echo "$output" | jq -r '.results[0].state')" "Running"
 }
 
-@test "Should return correct number of instances" {
-  run source "$SCRIPT_PATH"
+@test "instance/list: honours the limit" {
+  export LIMIT=1
 
-  assert_equal "$status" "0"
+  run bash "$PROJECT_DIR/list"
 
-  local count
-  count=$(echo "$output" | jq '.results | length')
-  assert_equal "$count" "2"
+  assert_equal "$(echo "$output" | jq '.results | length')" "1"
 }
 
-@test "Should include instance id in results" {
-  run source "$SCRIPT_PATH"
+@test "instance/list: an app that does not exist yet has no instances" {
+  export CURL_MOCK_RESPONSE="$TEST_OUTPUT_DIR/instances.json"
+  echo '{"error":{"code":"ResourceNotFound"}}' > "$CURL_MOCK_RESPONSE"
+
+  run bash "$PROJECT_DIR/list"
 
   assert_equal "$status" "0"
-
-  local first_id
-  first_id=$(echo "$output" | jq -r '.results[0].id')
-  assert_equal "$first_id" "instance1"
-}
-
-@test "Should include selector with scope_id" {
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "0"
-
-  local scope_id
-  scope_id=$(echo "$output" | jq -r '.results[0].selector.scope_id')
-  assert_equal "$scope_id" "7"
-}
-
-@test "Should include dns in details" {
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "0"
-
-  local dns
-  dns=$(echo "$output" | jq -r '.results[0].details.dns')
-  assert_equal "$dns" "tools-automation-development-tools-7.azurewebsites.net"
-}
-
-@test "Should include state in results" {
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "0"
-
-  local state
-  state=$(echo "$output" | jq -r '.results[0].state')
-  assert_equal "$state" "Running"
-}
-
-# =============================================================================
-# Test: Empty instances
-# =============================================================================
-@test "Should return empty results when no instances running" {
-  # Override curl mock for empty response
-  export CURL_MOCK_RESPONSE=$(mktemp)
-  echo '{"value":[]}' > "$CURL_MOCK_RESPONSE"
-
-  run source "$SCRIPT_PATH"
-
-  assert_equal "$status" "0"
-
-  local count
-  count=$(echo "$output" | jq '.results | length')
-  assert_equal "$count" "0"
-
-  rm -f "$CURL_MOCK_RESPONSE"
+  assert_equal "$(echo "$output" | jq -c '.results')" "[]"
 }

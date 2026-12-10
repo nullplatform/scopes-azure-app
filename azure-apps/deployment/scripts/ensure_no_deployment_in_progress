@@ -1,0 +1,28 @@
+#!/bin/bash
+# =============================================================================
+# Refuse a scope update while a blue-green deployment is in flight.
+#
+# Updating the scope re-applies it without a staging slot, which would remove
+# the slot of a deployment that is still switching traffic.
+#
+# Runs after azure_setup (az session).
+# =============================================================================
+
+set -euo pipefail
+
+staging_slot=$(az webapp deployment slot list --resource-group "$AZURE_RESOURCE_GROUP" --name "$APP_NAME" \
+	--query "[?name=='staging'].name | [0]" --output tsv 2>/dev/null || true)
+
+if [ -n "$staging_slot" ]; then
+	echo "   ❌ The scope has a blue-green deployment in progress"
+	echo ""
+	echo "  💡 Possible causes:"
+	echo "    • A deployment is waiting for its traffic switch, finalize or rollback"
+	echo ""
+	echo "  🔧 How to fix:"
+	echo "    • Finalize or roll back the deployment in progress, then update the scope again"
+	echo ""
+	exit 1
+fi
+
+echo "   ✅ No deployment in progress"

@@ -1,2 +1,15 @@
+# Applies a change of the scope's settings (memory, instances, health check,
+# ...) right away. Production keeps the release and the app settings it runs
+# with; a scope that was never deployed keeps the placeholder.
 include:
-  - "$SERVICE_PATH/scope/workflows/create.yaml"
+  - "$SERVICE_PATH/deployment/workflows/initial.yaml"
+configuration:
+  IMAGE_SOURCE: "placeholder"
+  ENABLE_STAGING_SLOT: false
+  PRESERVE_PRODUCTION_IMAGE: true
+  HEALTH_TARGET: "none"
+steps:
+  - name: ensure_no_deployment_in_progress
+    type: script
+    file: "$SERVICE_PATH/deployment/scripts/ensure_no_deployment_in_progress"
+    before: tofu

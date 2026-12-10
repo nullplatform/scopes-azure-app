@@ -1,12 +1,14 @@
+# Deploys a release to production. Every other workflow that changes Azure
+# includes this one and only changes its configuration.
 include:
   - "$SERVICE_PATH/values.yaml"
 configuration:
   TOFU_ACTION: "apply"
+  IMAGE_SOURCE: "asset"
   ENABLE_STAGING_SLOT: false
+  PRESERVE_PRODUCTION_IMAGE: false
+  HEALTH_TARGET: "production"
 steps:
-  - name: docker_setup
-    type: script
-    file: "$SERVICE_PATH/deployment/scripts/docker_setup"
   - name: build_context
     type: script
     file: "$SERVICE_PATH/deployment/scripts/build_context"
@@ -19,15 +21,29 @@ steps:
         type: environment
       - name: APP_NAME
         type: environment
+      - name: STATE_KEY
+        type: environment
       - name: OUTPUT_DIR
         type: environment
       - name: TF_WORKING_DIR
         type: environment
-      - name: DOCKER_IMAGE
+      - name: CONTEXT
         type: environment
   - name: setup_provider
     type: script
     file: "$SERVICE_PATH/deployment/scripts/azure_setup"
+  - name: setup_image
+    type: script
+    file: "$SERVICE_PATH/deployment/scripts/docker_setup"
+  - name: setup_network
+    type: script
+    file: "$SERVICE_PATH/deployment/scripts/network_setup"
   - name: tofu
     type: script
     file: "$SERVICE_PATH/deployment/scripts/do_tofu"
+  - name: publish_scope_domain
+    type: script
+    file: "$SERVICE_PATH/deployment/scripts/publish_scope_domain"
+  - name: wait_until_healthy
+    type: script
+    file: "$SERVICE_PATH/deployment/scripts/wait_until_healthy"

@@ -2,8 +2,9 @@
 # AUTOSCALING
 # =============================================================================
 
+# Always present, because it is what sets the instance count: with autoscaling
+# off the profile has no rules and pins the count to instance_count.
 resource "azurerm_monitor_autoscale_setting" "main" {
-  count               = var.enable_autoscaling ? 1 : 0
   name                = "${var.app_name}-autoscale"
   resource_group_name = var.resource_group_name
   location            = var.location
@@ -18,100 +19,31 @@ resource "azurerm_monitor_autoscale_setting" "main" {
     name = "default"
 
     capacity {
-      default = var.autoscale_default_instances
-      minimum = var.autoscale_min_instances
-      maximum = var.autoscale_max_instances
+      default = local.capacity_default
+      minimum = local.capacity_minimum
+      maximum = local.capacity_maximum
     }
 
-    # -------------------------------------------------------------------------
-    # CPU SCALE OUT
-    # -------------------------------------------------------------------------
-    rule {
-      metric_trigger {
-        metric_name        = "CpuPercentage"
-        metric_resource_id = azurerm_service_plan.main.id
-        time_grain         = "PT1M"
-        statistic          = "Average"
-        time_window        = "PT5M"
-        time_aggregation   = "Average"
-        operator           = "GreaterThan"
-        threshold          = var.cpu_scale_out_threshold
-      }
+    dynamic "rule" {
+      for_each = local.autoscale_rules
+      content {
+        metric_trigger {
+          metric_name        = rule.value.metric
+          metric_resource_id = azurerm_service_plan.main.id
+          time_grain         = "PT1M"
+          statistic          = "Average"
+          time_window        = rule.value.window
+          time_aggregation   = "Average"
+          operator           = rule.value.operator
+          threshold          = rule.value.threshold
+        }
 
-      scale_action {
-        direction = "Increase"
-        type      = "ChangeCount"
-        value     = "1"
-        cooldown  = var.scale_out_cooldown
-      }
-    }
-
-    # -------------------------------------------------------------------------
-    # CPU SCALE IN
-    # -------------------------------------------------------------------------
-    rule {
-      metric_trigger {
-        metric_name        = "CpuPercentage"
-        metric_resource_id = azurerm_service_plan.main.id
-        time_grain         = "PT1M"
-        statistic          = "Average"
-        time_window        = "PT10M"
-        time_aggregation   = "Average"
-        operator           = "LessThan"
-        threshold          = var.cpu_scale_in_threshold
-      }
-
-      scale_action {
-        direction = "Decrease"
-        type      = "ChangeCount"
-        value     = "1"
-        cooldown  = var.scale_in_cooldown
-      }
-    }
-
-    # -------------------------------------------------------------------------
-    # MEMORY SCALE OUT
-    # -------------------------------------------------------------------------
-    rule {
-      metric_trigger {
-        metric_name        = "MemoryPercentage"
-        metric_resource_id = azurerm_service_plan.main.id
-        time_grain         = "PT1M"
-        statistic          = "Average"
-        time_window        = "PT5M"
-        time_aggregation   = "Average"
-        operator           = "GreaterThan"
-        threshold          = var.memory_scale_out_threshold
-      }
-
-      scale_action {
-        direction = "Increase"
-        type      = "ChangeCount"
-        value     = "1"
-        cooldown  = var.scale_out_cooldown
-      }
-    }
-
-    # -------------------------------------------------------------------------
-    # MEMORY SCALE IN
-    # -------------------------------------------------------------------------
-    rule {
-      metric_trigger {
-        metric_name        = "MemoryPercentage"
-        metric_resource_id = azurerm_service_plan.main.id
-        time_grain         = "PT1M"
-        statistic          = "Average"
-        time_window        = "PT10M"
-        time_aggregation   = "Average"
-        operator           = "LessThan"
-        threshold          = var.memory_scale_in_threshold
-      }
-
-      scale_action {
-        direction = "Decrease"
-        type      = "ChangeCount"
-        value     = "1"
-        cooldown  = var.scale_in_cooldown
+        scale_action {
+          direction = rule.value.direction
+          type      = "ChangeCount"
+          value     = "1"
+          cooldown  = rule.value.cooldown
+        }
       }
     }
   }
@@ -129,4 +61,21 @@ resource "azurerm_monitor_autoscale_setting" "main" {
       }
     }
   }
+}
+
+locals {
+  cpu_autoscale_rules = [
+    { metric = "CpuPercentage", operator = "GreaterThan", threshold = var.cpu_scale_out_threshold, window = "PT5M", direction = "Increase", cooldown = var.scale_out_cooldown },
+    { metric = "CpuPercentage", operator = "LessThan", threshold = var.cpu_scale_in_threshold, window = "PT10M", direction = "Decrease", cooldown = var.scale_in_cooldown },
+  ]
+
+  memory_autoscale_rules = [
+    { metric = "MemoryPercentage", operator = "GreaterThan", threshold = var.memory_scale_out_threshold, window = "PT5M", direction = "Increase", cooldown = var.scale_out_cooldown },
+    { metric = "MemoryPercentage", operator = "LessThan", threshold = var.memory_scale_in_threshold, window = "PT10M", direction = "Decrease", cooldown = var.scale_in_cooldown },
+  ]
+
+  autoscale_rules = !var.enable_autoscaling ? [] : concat(
+    local.cpu_autoscale_rules,
+    var.enable_memory_autoscaling ? local.memory_autoscale_rules : []
+  )
 }

@@ -1,4 +1,10 @@
-steps:
-  - name: no_op
-    type: command
-    command: "$SERVICE_PATH/no_op"
+# Creates everything the scope owns: the plan, the App Service (serving a
+# placeholder until the first deployment), autoscaling, and the domain. The
+# scope has its URL as soon as it exists, and deployments only change the image.
+include:
+  - "$SERVICE_PATH/deployment/workflows/initial.yaml"
+configuration:
+  IMAGE_SOURCE: "placeholder"
+  ENABLE_STAGING_SLOT: false
+  PRESERVE_PRODUCTION_IMAGE: false
+  HEALTH_TARGET: "none"
