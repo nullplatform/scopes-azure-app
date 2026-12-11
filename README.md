@@ -91,6 +91,37 @@ The `ARM_*` names are accepted too. Client and tenant id fall back to the cloud 
 
 The roles that identity needs are in [`azure-apps/specs/requirements/azure`](azure-apps/specs/requirements/azure), an OpenTofu module.
 
+## Installation notes
+
+### Pull images with a managed identity
+
+With `registry.azure_registry_auth = credentials` the scope copies the credentials of the assets repository to every Web App. In most installations those are the credentials builds push with, so anyone who can read the configuration of a Web App could push to the registry. Use `credentials` only when the assets repository holds a pull-only token.
+
+For Azure Container Registry, prefer `managed_identity`:
+
+1. Apply [`azure-apps/specs/requirements/azure`](azure-apps/specs/requirements/azure) with `create_registry_identity = true`, `registry_identity_resource_group_name`, `registry_identity_location` and `container_registry_id`.
+2. In the scope configuration set `azure_registry_auth = managed_identity`, and `azure_registry_identity_id` and `azure_registry_identity_client_id` to the module's outputs.
+
+The Web App then shows `acrUseManagedIdentityCreds = true`. The app settings `DOCKER_REGISTRY_SERVER_USERNAME` and `DOCKER_REGISTRY_SERVER_PASSWORD` still exist, with empty values.
+
+### App Service plan quota
+
+`create-scope` fails on the plan with `401 Unauthorized` and `Operation cannot be completed without additional quota. Current Limit (<SKU> App Service instances): 0` when the subscription has no App Service quota for that SKU in that region. New subscriptions often have none in the most used regions, and the Quota API can report a limit that does not reflect it; raising it takes a support request.
+
+To check a SKU and region without creating anything, validate a deployment of one `Microsoft.Web/serverfarms` (`kind: linux`, `reserved: true`) against the resource group; it answers `SubscriptionIsOverQuotaForSku` when there is no quota:
+
+```bash
+az rest --method post \
+  --url "https://management.azure.com/subscriptions/<subscription>/resourcegroups/<resource group>/providers/Microsoft.Resources/deployments/quota-check/validate?api-version=2022-09-01" \
+  --body @template.json
+```
+
+Two settings of the scope configuration work around it: `provider.azure_location`, which can differ from the region of the resource group, and `runtime.sku_by_memory`, which replaces the SKU of a memory size.
+
+### Scope configuration in OpenTofu
+
+When the scope configuration is saved, the API fills in the defaults of `network.azure_managed_certificate`, `network.azure_vnet_route_all`, `runtime.always_on`, `runtime.container_port`, `runtime.system_identity` and `runtime.user_assigned_identity_ids`. Declare them in the OpenTofu resource too, or every plan shows a change.
+
 ## Telemetry
 
 | Request | Source |
