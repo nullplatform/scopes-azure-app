@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "body": {
+    "paging": {
+      "offset": 0,
+      "limit": 200
+    },
+    "results": []
+  }
+}

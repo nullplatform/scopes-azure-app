@@ -1,0 +1,90 @@
+#!/bin/bash
+# =============================================================================
+# Removes the application identity (utils/application_identity) when the scope
+# being deleted was its last user.
+#
+# A recreated identity has another principal id, so every role granted to the
+# old one is lost without an error. It is therefore removed only when it is
+# certain that nothing uses it:
+#   • no other scope of the application in the same environment is left, and
+#   • the application has no service link left that could have a role on it.
+# When either cannot be listed, the identity stays.
+#
+# Never fails the action: the scope's own resources are already gone.
+# =============================================================================
+
+set -euo pipefail
+
+# shellcheck source=azure-apps/utils/get_config_value
+source "$SERVICE_PATH/utils/get_config_value"
+# shellcheck source=azure-apps/utils/application_identity
+source "$SERVICE_PATH/utils/application_identity"
+
+application_identity_cleanup() {
+	local identity scope_id application_nrn scopes links remaining
+
+	application_identity_read_configuration
+	[ "$APPLICATION_IDENTITY_ENABLED" = "true" ] || return 0
+	application_identity_resolve_name || return 0
+
+	echo "🔍 Checking whether the application identity $APPLICATION_IDENTITY_NAME is still used..."
+
+	if ! application_identity_show; then
+		echo "   ⚠️  Could not read the identity; leaving it: $(echo "$APPLICATION_IDENTITY_AZ_ERROR" | head -1)"
+		return 0
+	fi
+	identity="$APPLICATION_IDENTITY"
+	if [ -z "$identity" ]; then
+		echo "   ✅ It does not exist"
+		return 0
+	fi
+	if ! application_identity_is_ours "$identity"; then
+		echo "   ⚠️  Its tags are not the ones of this application and environment; leaving it"
+		return 0
+	fi
+
+	scope_id=$(echo "$CONTEXT" | jq -r '.scope.id')
+	if ! scopes=$(np scope list --application-id "$APPLICATION_IDENTITY_APPLICATION_ID" --all --format json 2>/dev/null) ||
+		! remaining=$(echo "$scopes" | jq -r \
+			--arg scope_id "$scope_id" \
+			--arg environment "$APPLICATION_IDENTITY_ENVIRONMENT" \
+			'[.results[]
+				| select((.id | tostring) != $scope_id)
+				| select(.status != "deleted" and .status != "deleting")
+				| select(((.dimensions.environment // "") | ascii_downcase) == $environment)
+			] | length' 2>/dev/null); then
+		echo "   ⚠️  Could not list the scopes of the application; leaving the identity"
+		return 0
+	fi
+	if [ "$remaining" -gt 0 ]; then
+		echo "   ✅ $remaining other scope(s) of the application use it; leaving it"
+		return 0
+	fi
+
+	application_nrn=$(echo "$CONTEXT" | jq -r '.application.nrn // empty')
+	if [ -z "$application_nrn" ] ||
+		! links=$(np link list --nrn "$application_nrn" --show-descendants --all --format json 2>/dev/null) ||
+		! remaining=$(echo "$links" | jq -r \
+			--arg environment "$APPLICATION_IDENTITY_ENVIRONMENT" \
+			'[.results[]
+				| select(.status != "archived" and .status != "cancelled")
+				| select((.dimensions.environment // null) as $link_environment
+					| $link_environment == null or ($link_environment | ascii_downcase) == $environment)
+			] | length' 2>/dev/null); then
+		echo "   ⚠️  Could not list the service links of the application; leaving the identity"
+		return 0
+	fi
+	if [ "$remaining" -gt 0 ]; then
+		echo "   ✅ $remaining service link(s) of the application may have a role on it; leaving it"
+		return 0
+	fi
+
+	if az identity delete --name "$APPLICATION_IDENTITY_NAME" --resource-group "$AZURE_RESOURCE_GROUP" --output none 2>/dev/null; then
+		echo "   ✅ Removed: no scope or service link of the application uses it"
+	else
+		echo "   ⚠️  Could not remove the identity; delete it by hand if it is no longer needed"
+	fi
+}
+
+application_identity_cleanup
+echo ""

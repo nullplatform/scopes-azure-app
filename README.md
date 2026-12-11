@@ -71,6 +71,7 @@ Per account, namespace or dimension, in the **scope configuration** ([`azure-app
 | | `azure_registry_identity_id`, `azure_registry_identity_client_id` | | User-assigned identity with `AcrPull` |
 | `runtime` | `container_port` | `8080` | Port the container listens on (`WEBSITES_PORT`) |
 | | `always_on`, `system_identity`, `user_assigned_identity_ids` | `true`, `true`, `[]` | |
+| | `application_identity` | `true` | Shared identity of the application in the environment (see [Application identity](#application-identity)) |
 | | `sku_by_memory` | | Replaces the SKU of a memory size, e.g. `{"8": "P0v3"}` |
 | `observability` | `application_insights`, `diagnostic_settings`, `alerts`, `alert_email_recipients`, `log_analytics_retention_days` | off, off, off, `[]`, `30` | |
 | `deployment` | `wait_for_health`, `health_timeout_seconds` | `true`, `300` | Whether and how long a deployment waits for the release to answer |
@@ -78,6 +79,24 @@ Per account, namespace or dimension, in the **scope configuration** ([`azure-app
 Every field falls back to an environment variable of the agent, so an installation without a scope configuration still works (`AZURE_RESOURCE_GROUP`, `AZURE_LOCATION`, `TOFU_PROVIDER_STORAGE_ACCOUNT`, `TOFU_PROVIDER_CONTAINER`, ...).
 
 Settings shared by every scope of the installation (HTTPS only, TLS 1.2, FTPS disabled, logging) are in [`azure-apps/values.yaml`](azure-apps/values.yaml) and can be replaced with an overrides directory, as can any workflow step.
+
+## Application identity
+
+Every scope of an application in one environment shares a user-assigned managed identity, which the scope attaches to the Web App and to the staging slot. Service links grant their roles to it, so a release has the same access in production and in the slot of a blue-green deployment. The system-assigned identity cannot do that: the slot has its own, and it changes each time the slot is created.
+
+| | |
+|---|---|
+| Name | `np-<application id>-<environment>`, with the scope's `environment` dimension in lowercase |
+| Where | The resource group and the location of the scopes |
+| Tags | `application_id`, `environment` and the account, namespace and application of the scope |
+| App setting | `AZURE_CLIENT_ID` is its client id, so `DefaultAzureCredential` and the other Azure SDKs pick it. An application parameter with that name wins |
+
+The name and the two tags are a contract with the services that grant roles to the identity: a service may create it before the first scope exists, and the scope reuses it when the tags match.
+
+- **Creation.** Any action that applies makes sure it exists. It is not in the OpenTofu state of a scope, because several scopes share it.
+- **Removal.** `delete-scope` removes it only when no other scope of the application is left in the environment and the application has no service link left. A recreated identity has another principal id and silently loses its roles, so when in doubt it stays.
+- **Requirements.** The scope needs the `environment` dimension, made of letters, digits and hyphens; without it `create-scope` fails and says so. Set `runtime.application_identity` to `false` to do without the identity.
+- **Upgrading.** A scope created before this feature gets the identity and `AZURE_CLIENT_ID` on its next deployment. An application that relied on roles granted to the system-assigned identity must have them granted to the application identity first, or set `AZURE_CLIENT_ID` itself as a parameter.
 
 ## Azure identity of the agent
 

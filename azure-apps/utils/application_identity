@@ -1,0 +1,86 @@
+#!/bin/bash
+# =============================================================================
+# The application identity: one user-assigned managed identity per application
+# and environment, shared by every scope of the application in it.
+#
+# A service link grants its role to this identity instead of the Web App's
+# system-assigned one, which differs between production and the staging slot
+# and is lost when the slot is recreated. The name and the tags are a contract
+# with the services that grant roles to it: do not change them here alone.
+#
+#   name   np-<application id>-<environment>
+#   tags   application_id, environment
+#
+# Sourced. Requires CONTEXT and get_config_value.
+# =============================================================================
+
+# The variables set here are read by the scripts that source this file.
+# shellcheck disable=SC2034
+
+# Sets APPLICATION_IDENTITY_ENABLED (true|false).
+application_identity_read_configuration() {
+	APPLICATION_IDENTITY_ENABLED=$(get_config_value \
+		--provider '.providers["scope-configurations"].runtime.application_identity | select(. != null) | tostring' \
+		--env ENABLE_APPLICATION_IDENTITY --default "true")
+}
+
+# Sets APPLICATION_IDENTITY_APPLICATION_ID, APPLICATION_IDENTITY_ENVIRONMENT and
+# APPLICATION_IDENTITY_NAME. Returns 1, with the reason in
+# APPLICATION_IDENTITY_NAME_ERROR, when the scope cannot have one.
+application_identity_resolve_name() {
+	APPLICATION_IDENTITY_NAME=""
+	APPLICATION_IDENTITY_NAME_ERROR=""
+	APPLICATION_IDENTITY_APPLICATION_ID=$(echo "$CONTEXT" | jq -r '.application.id // empty')
+	APPLICATION_IDENTITY_ENVIRONMENT=$(echo "$CONTEXT" | jq -r '.scope.dimensions.environment // empty' | tr '[:upper:]' '[:lower:]')
+
+	if [ -z "$APPLICATION_IDENTITY_APPLICATION_ID" ]; then
+		APPLICATION_IDENTITY_NAME_ERROR="the action context has no application id"
+		return 1
+	fi
+	if [ -z "$APPLICATION_IDENTITY_ENVIRONMENT" ]; then
+		APPLICATION_IDENTITY_NAME_ERROR="the scope has no 'environment' dimension"
+		return 1
+	fi
+	if [[ ! "$APPLICATION_IDENTITY_ENVIRONMENT" =~ ^[a-z0-9-]+$ ]]; then
+		APPLICATION_IDENTITY_NAME_ERROR="the 'environment' dimension is '$APPLICATION_IDENTITY_ENVIRONMENT': only letters, digits and hyphens fit in the identity name"
+		return 1
+	fi
+
+	APPLICATION_IDENTITY_NAME="np-$APPLICATION_IDENTITY_APPLICATION_ID-$APPLICATION_IDENTITY_ENVIRONMENT"
+}
+
+# Sets APPLICATION_IDENTITY to the identity as {id, clientId, tags}, or to
+# nothing when it does not exist. Returns 1, with az's message in
+# APPLICATION_IDENTITY_AZ_ERROR, when it could not be read. Sets variables, so
+# call it directly, not in a command substitution.
+application_identity_show() {
+	local error_file exit_code
+	APPLICATION_IDENTITY=""
+	APPLICATION_IDENTITY_AZ_ERROR=""
+	error_file=$(mktemp)
+	APPLICATION_IDENTITY=$(az identity show \
+		--name "$APPLICATION_IDENTITY_NAME" \
+		--resource-group "$AZURE_RESOURCE_GROUP" \
+		--query '{id: id, clientId: clientId, tags: tags}' \
+		--output json 2>"$error_file") && exit_code=0 || exit_code=$?
+	APPLICATION_IDENTITY_AZ_ERROR=$(cat "$error_file")
+	rm -f "$error_file"
+
+	[ "$exit_code" -ne 0 ] || return 0
+
+	APPLICATION_IDENTITY=""
+	if [[ "$APPLICATION_IDENTITY_AZ_ERROR" == *ResourceNotFound* ]] || [[ "$APPLICATION_IDENTITY_AZ_ERROR" == *"was not found"* ]]; then
+		APPLICATION_IDENTITY_AZ_ERROR=""
+		return 0
+	fi
+	return 1
+}
+
+# Whether an identity ({id, clientId, tags}) is the one of this application
+# and environment, and not something else that took the name.
+application_identity_is_ours() {
+	echo "$1" | jq -e \
+		--arg application_id "$APPLICATION_IDENTITY_APPLICATION_ID" \
+		--arg environment "$APPLICATION_IDENTITY_ENVIRONMENT" \
+		'(.tags.application_id // "") == $application_id and (.tags.environment // "") == $environment' >/dev/null
+}

@@ -29,8 +29,13 @@ locals {
 
   user_assigned_identity_ids = distinct(concat(
     var.user_assigned_identity_ids,
-    var.registry_identity_id != "" ? [var.registry_identity_id] : []
+    var.registry_identity_id != "" ? [var.registry_identity_id] : [],
+    var.application_identity_id != "" ? [var.application_identity_id] : []
   ))
+
+  # With several identities on the app, the Azure SDKs need to be told which
+  # one to use. An application parameter with the same name wins.
+  application_identity_app_settings = var.application_identity_client_id != "" ? { AZURE_CLIENT_ID = var.application_identity_client_id } : {}
 
   # Staging slot docker image (defaults to production image if not specified)
   staging_docker_image = var.staging_docker_image != "" ? var.staging_docker_image : var.docker_image
@@ -52,6 +57,7 @@ locals {
   # App settings of the release being deployed.
   app_settings = merge(
     local.port_app_settings,
+    local.application_identity_app_settings,
     local.env_variables,
     local.base_app_settings,
     local.app_insights_settings

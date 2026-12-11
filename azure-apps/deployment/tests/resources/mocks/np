@@ -23,6 +23,14 @@ case "$1 $2" in
       echo '{"id":7}'
     fi
     ;;
+  "scope list")
+    [ "${NP_SCOPE_LIST_EXIT_CODE:-0}" = "0" ] || exit "$NP_SCOPE_LIST_EXIT_CODE"
+    if [ -n "${NP_SCOPE_LIST_RESPONSE:-}" ]; then echo "$NP_SCOPE_LIST_RESPONSE"; else echo '{"results":[]}'; fi
+    ;;
+  "link list")
+    [ "${NP_LINK_LIST_EXIT_CODE:-0}" = "0" ] || exit "$NP_LINK_LIST_EXIT_CODE"
+    if [ -n "${NP_LINK_LIST_RESPONSE:-}" ]; then echo "$NP_LINK_LIST_RESPONSE"; else echo '{"results":[]}'; fi
+    ;;
   "provider specification")
     if [ -f "${NP_PROVIDER_SPEC_RESPONSE:-}" ]; then
       cat "$NP_PROVIDER_SPEC_RESPONSE"

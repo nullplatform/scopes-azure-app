@@ -506,6 +506,18 @@ variable "user_assigned_identity_ids" {
   default     = []
 }
 
+variable "application_identity_id" {
+  description = "Resource id of the application identity: a user-assigned identity shared by the scopes of the application in one environment, which service links grant their roles to. Attached to the app and to the staging slot."
+  type        = string
+  default     = ""
+}
+
+variable "application_identity_client_id" {
+  description = "Client id of application_identity_id. Becomes the AZURE_CLIENT_ID app setting, so the Azure SDKs authenticate with that identity."
+  type        = string
+  default     = ""
+}
+
 # =============================================================================
 # ALERTING
 # =============================================================================

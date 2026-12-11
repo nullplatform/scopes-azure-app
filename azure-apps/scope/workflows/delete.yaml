@@ -1,4 +1,5 @@
-# Destroys everything the scope created.
+# Destroys everything the scope created, and the application identity when
+# this was the last scope using it.
 include:
   - "$SERVICE_PATH/deployment/workflows/initial.yaml"
 configuration:
@@ -7,3 +8,8 @@ configuration:
   ENABLE_STAGING_SLOT: false
   PRESERVE_PRODUCTION_IMAGE: false
   HEALTH_TARGET: "none"
+steps:
+  - name: cleanup_application_identity
+    type: script
+    file: "$SERVICE_PATH/deployment/scripts/application_identity_cleanup"
+    before: publish_scope_domain

@@ -1975,3 +1975,72 @@ run "health_check_path_must_be_a_path" {
   }
   expect_failures = [var.health_check_path]
 }
+
+# =============================================================================
+# APPLICATION IDENTITY
+# =============================================================================
+
+run "application_identity_attached_to_app_and_slot" {
+  command = plan
+  variables {
+    enable_staging_slot            = true
+    application_identity_id        = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/np-4-development"
+    application_identity_client_id = "22222222-2222-2222-2222-222222222222"
+    registry_identity_id           = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/shared-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/pull"
+    registry_identity_client_id    = "11111111-1111-1111-1111-111111111111"
+    user_assigned_identity_ids     = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/shared-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/platform"]
+  }
+  assert {
+    condition     = contains(azurerm_linux_web_app.main.identity[0].identity_ids, var.application_identity_id)
+    error_message = "The application identity must be attached to the app"
+  }
+  assert {
+    condition     = contains(azurerm_linux_web_app_slot.staging[0].identity[0].identity_ids, var.application_identity_id)
+    error_message = "The application identity must be attached to the staging slot: the release runs there during a blue-green"
+  }
+  assert {
+    condition     = length(azurerm_linux_web_app.main.identity[0].identity_ids) == 3 && length(azurerm_linux_web_app_slot.staging[0].identity[0].identity_ids) == 3
+    error_message = "The configured identities and the pull identity stay attached next to it"
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.identity[0].type == "SystemAssigned, UserAssigned"
+    error_message = "The system-assigned identity is kept"
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.app_settings["AZURE_CLIENT_ID"] == "22222222-2222-2222-2222-222222222222"
+    error_message = "AZURE_CLIENT_ID must select the application identity in production"
+  }
+  assert {
+    condition     = azurerm_linux_web_app_slot.staging[0].app_settings["AZURE_CLIENT_ID"] == "22222222-2222-2222-2222-222222222222"
+    error_message = "AZURE_CLIENT_ID must select the application identity in the staging slot"
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.site_config[0].container_registry_managed_identity_client_id == "11111111-1111-1111-1111-111111111111"
+    error_message = "Images are still pulled with the pull identity, not the application identity"
+  }
+}
+
+run "application_identity_absent_by_default" {
+  command = plan
+  assert {
+    condition     = !contains(keys(azurerm_linux_web_app.main.app_settings), "AZURE_CLIENT_ID")
+    error_message = "Without an application identity there is no AZURE_CLIENT_ID"
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.identity[0].type == "SystemAssigned"
+    error_message = "Without an application identity only the system-assigned one is attached"
+  }
+}
+
+run "application_identity_client_id_parameter_wins" {
+  command = plan
+  variables {
+    application_identity_id        = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/np-4-development"
+    application_identity_client_id = "22222222-2222-2222-2222-222222222222"
+    parameter_json                 = "{\"AZURE_CLIENT_ID\":\"99999999-9999-9999-9999-999999999999\"}"
+  }
+  assert {
+    condition     = azurerm_linux_web_app.main.app_settings["AZURE_CLIENT_ID"] == "99999999-9999-9999-9999-999999999999"
+    error_message = "An application parameter named AZURE_CLIENT_ID wins over the application identity"
+  }
+}
