@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/nullplatform/scopes-azure-app/compare/v1.1.0...v1.1.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* accept identity ids written with resourcegroups in lowercase ([#10](https://github.com/nullplatform/scopes-azure-app/issues/10)) ([6f93d30](https://github.com/nullplatform/scopes-azure-app/commit/6f93d30d80071b861904d31040bfd68466ade747))
+
 ## [1.1.0](https://github.com/nullplatform/scopes-azure-app/compare/v1.0.1...v1.1.0) (2026-12-11)
 
 
