@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/nullplatform/scopes-azure-app/compare/v1.0.1...v1.1.0) (2026-12-11)
+
+
+### Features
+
+* give each application a shared Azure identity per environment ([#8](https://github.com/nullplatform/scopes-azure-app/issues/8)) ([e9e57c2](https://github.com/nullplatform/scopes-azure-app/commit/e9e57c2535cb37c23f86cf145595bfa7f0d65f91))
+
 ## [1.0.1](https://github.com/nullplatform/scopes-azure-app/compare/v1.0.0...v1.0.1) (2026-12-11)
 
 
