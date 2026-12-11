@@ -27,11 +27,15 @@ locals {
   docker_registry_username = !local.registry_uses_identity && var.docker_registry_username != "" ? var.docker_registry_username : null
   docker_registry_password = !local.registry_uses_identity && var.docker_registry_password != "" ? var.docker_registry_password : null
 
-  user_assigned_identity_ids = distinct(concat(
-    var.user_assigned_identity_ids,
-    var.registry_identity_id != "" ? [var.registry_identity_id] : [],
-    var.application_identity_id != "" ? [var.application_identity_id] : []
-  ))
+  # az and the portal print resource ids with "resourcegroups" in lowercase,
+  # which the provider does not parse as the id of a user-assigned identity.
+  user_assigned_identity_ids = distinct([
+    for id in concat(
+      var.user_assigned_identity_ids,
+      var.registry_identity_id != "" ? [var.registry_identity_id] : [],
+      var.application_identity_id != "" ? [var.application_identity_id] : []
+    ) : replace(id, "/(?i)/resourcegroups//", "/resourceGroups/")
+  ])
 
   # With several identities on the app, the Azure SDKs need to be told which
   # one to use. An application parameter with the same name wins.

@@ -2044,3 +2044,20 @@ run "application_identity_client_id_parameter_wins" {
     error_message = "An application parameter named AZURE_CLIENT_ID wins over the application identity"
   }
 }
+
+run "identity_ids_with_lowercase_resourcegroups_are_normalized" {
+  command = plan
+  variables {
+    application_identity_id    = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/test-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/np-4-development"
+    registry_identity_id       = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/shared-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/pull"
+    user_assigned_identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/shared-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/platform"]
+  }
+  assert {
+    condition = toset(azurerm_linux_web_app.main.identity[0].identity_ids) == toset([
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/test-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/np-4-development",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/shared-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/pull",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/shared-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/platform",
+    ])
+    error_message = "Identity ids must reach the provider with resourceGroups, however they were written"
+  }
+}

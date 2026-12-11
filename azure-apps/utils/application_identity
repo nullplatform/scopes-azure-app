@@ -66,7 +66,10 @@ application_identity_show() {
 	APPLICATION_IDENTITY_AZ_ERROR=$(cat "$error_file")
 	rm -f "$error_file"
 
-	[ "$exit_code" -ne 0 ] || return 0
+	if [ "$exit_code" -eq 0 ]; then
+		APPLICATION_IDENTITY=$(application_identity_normalize "$APPLICATION_IDENTITY")
+		return 0
+	fi
 
 	APPLICATION_IDENTITY=""
 	if [[ "$APPLICATION_IDENTITY_AZ_ERROR" == *ResourceNotFound* ]] || [[ "$APPLICATION_IDENTITY_AZ_ERROR" == *"was not found"* ]]; then
@@ -74,6 +77,12 @@ application_identity_show() {
 		return 0
 	fi
 	return 1
+}
+
+# az returns the resource id with "resourcegroups" in lowercase, which the
+# azurerm provider does not parse as the id of a user-assigned identity.
+application_identity_normalize() {
+	echo "$1" | jq -c 'if .id then .id |= sub("/resourcegroups/"; "/resourceGroups/"; "i") else . end'
 }
 
 # Whether an identity ({id, clientId, tags}) is the one of this application

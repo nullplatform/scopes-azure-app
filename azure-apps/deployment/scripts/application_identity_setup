@@ -111,6 +111,7 @@ else
 			echo ""
 			exit 1
 		fi
+		identity=$(application_identity_normalize "$identity")
 		echo "   ✅ application_identity=$APPLICATION_IDENTITY_NAME (created)"
 	fi
 
