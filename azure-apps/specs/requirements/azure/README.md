@@ -15,7 +15,7 @@ It creates no resource group, storage account, DNS zone or registry: it receives
 | User-assigned identity with `AcrPull` | `create_registry_identity` | The container registry |
 | `Managed Identity Operator` | `create_registry_identity` and `create_role_assignments` | The pull identity, so the agent can attach it to apps |
 
-`Contributor` on the resource group covers everything the scope creates. A narrower candidate set is `Website Contributor`, `Monitoring Contributor` and, with observability on, `Log Analytics Contributor` and `Application Insights Component Contributor`; it has not been verified end to end, so test it in a non-production subscription before relying on it.
+`Contributor` on the resource group covers everything the scope creates, including the application identity it creates and attaches to the apps. A narrower candidate set is `Website Contributor`, `Monitoring Contributor`, `Managed Identity Contributor`, `Managed Identity Operator` and, with observability on, `Log Analytics Contributor` and `Application Insights Component Contributor`; it has not been verified end to end, so test it in a non-production subscription before relying on it.
 
 ## Usage
 

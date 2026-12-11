@@ -1,0 +1,133 @@
+#!/bin/bash
+# =============================================================================
+# The application identity of the scope (utils/application_identity): makes
+# sure it exists and hands it to the modules, which attach it to the Web App
+# and to the staging slot and point AZURE_CLIENT_ID at it.
+#
+# It is shared by the scopes of the application, and a service link can create
+# it first, so it is not in the scope's OpenTofu state: az creates it here and
+# scripts/application_identity_cleanup removes it with the last scope.
+#
+# runtime.application_identity (scope configuration) turns it off.
+# Runs after azure_setup: needs the az session, the resource group and the
+# location.
+# =============================================================================
+
+set -euo pipefail
+
+# shellcheck source=azure-apps/utils/get_config_value
+source "$SERVICE_PATH/utils/get_config_value"
+# shellcheck source=azure-apps/utils/application_identity
+source "$SERVICE_PATH/utils/application_identity"
+
+echo "🔍 Resolving the application identity..."
+echo ""
+
+application_identity_id=""
+application_identity_client_id=""
+
+application_identity_read_configuration
+
+if [ "$APPLICATION_IDENTITY_ENABLED" != "true" ]; then
+	echo "   ⏭️  runtime.application_identity is off: the apps get no shared identity"
+elif ! application_identity_resolve_name; then
+	if [ "${TOFU_ACTION:-apply}" = "destroy" ]; then
+		echo "   ⏭️  No application identity: $APPLICATION_IDENTITY_NAME_ERROR"
+	else
+		echo "   ❌ Cannot name the application identity: $APPLICATION_IDENTITY_NAME_ERROR"
+		echo ""
+		echo "  💡 The identity is shared by the scopes of an application in one environment and is named np-<application id>-<environment>"
+		echo ""
+		echo "  🔧 How to fix:"
+		echo "    • Give the scope an 'environment' dimension made of letters, digits and hyphens"
+		echo "    • Or set runtime.application_identity to false in the Azure App Service scope configuration (service links that grant roles to the identity will not reach the apps)"
+		echo ""
+		exit 1
+	fi
+else
+	if ! application_identity_show; then
+		echo "   ❌ Could not read the identity '$APPLICATION_IDENTITY_NAME' in resource group '$AZURE_RESOURCE_GROUP'"
+		echo ""
+		echo "  🔧 How to fix:"
+		echo "    • Grant the agent identity Contributor (or Managed Identity Contributor) on the resource group"
+		echo ""
+		echo "  📋 Error details:"
+		# shellcheck disable=SC2001
+		echo "$APPLICATION_IDENTITY_AZ_ERROR" | sed 's/^/    /'
+		echo ""
+		exit 1
+	fi
+	identity="$APPLICATION_IDENTITY"
+
+	if [ -n "$identity" ]; then
+		if ! application_identity_is_ours "$identity"; then
+			echo "   ❌ An identity named '$APPLICATION_IDENTITY_NAME' exists in '$AZURE_RESOURCE_GROUP' and is not the one of this application"
+			echo ""
+			echo "  💡 Its tags must be application_id=$APPLICATION_IDENTITY_APPLICATION_ID and environment=$APPLICATION_IDENTITY_ENVIRONMENT; they are: $(echo "$identity" | jq -c '.tags // {}')"
+			echo ""
+			echo "  🔧 How to fix:"
+			echo "    • Remove or rename that identity, or set those two tags on it if it is the right one"
+			echo ""
+			exit 1
+		fi
+		echo "   ✅ application_identity=$APPLICATION_IDENTITY_NAME (exists)"
+	elif [ "${TOFU_ACTION:-apply}" = "destroy" ]; then
+		echo "   ⏭️  application_identity=$APPLICATION_IDENTITY_NAME does not exist"
+	else
+		tags=()
+		while IFS= read -r tag; do
+			tags+=("$tag")
+		done < <(echo "$CONTEXT" | jq -r --arg environment "$APPLICATION_IDENTITY_ENVIRONMENT" '{
+			nullplatform: "true",
+			account: (.account.slug // ""),
+			account_id: (.account.id // "" | tostring),
+			namespace: (.namespace.slug // ""),
+			namespace_id: (.namespace.id // "" | tostring),
+			application: (.application.slug // ""),
+			application_id: (.application.id // "" | tostring),
+			environment: $environment
+		} | to_entries[] | "\(.key)=\(.value)"')
+
+		az_error_file=$(mktemp)
+		identity=$(az identity create \
+			--name "$APPLICATION_IDENTITY_NAME" \
+			--resource-group "$AZURE_RESOURCE_GROUP" \
+			--location "$AZURE_LOCATION" \
+			--tags "${tags[@]}" \
+			--query '{id: id, clientId: clientId, tags: tags}' \
+			--output json 2>"$az_error_file") || identity=""
+		az_error=$(cat "$az_error_file")
+		rm -f "$az_error_file"
+
+		if [ -z "$identity" ]; then
+			echo "   ❌ Could not create the identity '$APPLICATION_IDENTITY_NAME' in resource group '$AZURE_RESOURCE_GROUP'"
+			echo ""
+			echo "  🔧 How to fix:"
+			echo "    • Grant the agent identity Contributor (or Managed Identity Contributor) on the resource group"
+			echo ""
+			echo "  📋 Error details:"
+			# shellcheck disable=SC2001
+			echo "$az_error" | sed 's/^/    /'
+			echo ""
+			exit 1
+		fi
+		echo "   ✅ application_identity=$APPLICATION_IDENTITY_NAME (created)"
+	fi
+
+	if [ -n "$identity" ]; then
+		application_identity_id=$(echo "$identity" | jq -r '.id // empty')
+		application_identity_client_id=$(echo "$identity" | jq -r '.clientId // empty')
+	fi
+fi
+
+echo ""
+
+TOFU_VARIABLES=$(echo "${TOFU_VARIABLES:-"{}"}" | jq \
+	--arg application_identity_id "$application_identity_id" \
+	--arg application_identity_client_id "$application_identity_client_id" \
+	'. + {
+		application_identity_id: $application_identity_id,
+		application_identity_client_id: $application_identity_client_id
+	}')
+
+export TOFU_VARIABLES

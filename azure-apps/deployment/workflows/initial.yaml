@@ -32,6 +32,9 @@ steps:
   - name: setup_provider
     type: script
     file: "$SERVICE_PATH/deployment/scripts/azure_setup"
+  - name: setup_application_identity
+    type: script
+    file: "$SERVICE_PATH/deployment/scripts/application_identity_setup"
   - name: setup_image
     type: script
     file: "$SERVICE_PATH/deployment/scripts/docker_setup"

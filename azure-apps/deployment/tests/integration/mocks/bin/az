@@ -1,7 +1,8 @@
 #!/bin/bash
 # az for the integration tests. The Azure mock implements neither the slot
-# swap nor the slot list, so those two are emulated on the mock's own API;
-# everything else goes to the real Azure CLI.
+# swap nor the slot list, so those two are emulated on the mock's own API, and
+# it has no managed identities, so those are kept in files; everything else
+# goes to the real Azure CLI.
 
 args="$*"
 value_of() {
@@ -17,7 +18,41 @@ site_path() {
   echo "/subscriptions/${ARM_SUBSCRIPTION_ID}/resourceGroups/$(value_of --resource-group "$@")/providers/Microsoft.Web/sites/$(value_of --name "$@")"
 }
 
+identity_store="${AZ_IDENTITY_STORE:-${TMPDIR:-/tmp}/azure-apps-identities}"
+
 case "$args" in
+  "identity show"*)
+    file="$identity_store/$(value_of --name "$@").json"
+    [ -f "$file" ] || { echo "(ResourceNotFound) The identity was not found." >&2; exit 3; }
+    cat "$file"
+    exit 0
+    ;;
+  "identity create"*)
+    name=$(value_of --name "$@")
+    tags="{}" reading_tags=false
+    for argument in "$@"; do
+      case "$argument" in
+        --tags) reading_tags=true ;;
+        --*) reading_tags=false ;;
+        *)
+          if [ "$reading_tags" = true ]; then
+            tags=$(jq -c --arg key "${argument%%=*}" --arg value "${argument#*=}" '. + {($key): $value}' <<<"$tags")
+          fi
+          ;;
+      esac
+    done
+    mkdir -p "$identity_store"
+    jq -n --arg name "$name" --arg group "$(value_of --resource-group "$@")" --arg subscription "${ARM_SUBSCRIPTION_ID}" --argjson tags "$tags" '{
+      id: "/subscriptions/\($subscription)/resourceGroups/\($group)/providers/Microsoft.ManagedIdentity/userAssignedIdentities/\($name)",
+      clientId: "22222222-2222-2222-2222-222222222222",
+      tags: $tags
+    }' | tee "$identity_store/$name.json"
+    exit 0
+    ;;
+  "identity delete"*)
+    rm -f "$identity_store/$(value_of --name "$@").json"
+    exit 0
+    ;;
   "webapp deployment slot list"*)
     slot=$(curl -s "${AZURE_MOCK_ENDPOINT}$(site_path "$@")/slots/staging?api-version=2023-12-01")
     echo "$slot" | jq -e '.properties != null' >/dev/null 2>&1 && echo "staging"

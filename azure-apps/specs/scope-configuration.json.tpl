@@ -177,6 +177,12 @@
             "description": "Give each app its own managed identity, to grant it access to Azure resources without secrets",
             "default": true
           },
+          "application_identity": {
+            "type": "boolean",
+            "title": "Application Identity",
+            "description": "Give the scopes of an application in one environment a shared managed identity (np-<application id>-<environment>), which service links grant access to. Requires the environment dimension",
+            "default": true
+          },
           "user_assigned_identity_ids": {
             "type": "array",
             "title": "User-Assigned Identities",
@@ -432,6 +438,10 @@
                 {
                   "type": "Control",
                   "scope": "#/properties/runtime/properties/system_identity"
+                },
+                {
+                  "type": "Control",
+                  "scope": "#/properties/runtime/properties/application_identity"
                 },
                 {
                   "type": "Control",
