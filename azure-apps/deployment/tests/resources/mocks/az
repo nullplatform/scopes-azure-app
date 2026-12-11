@@ -7,7 +7,8 @@
 #   webapp config show [--slot staging]   AZ_PRODUCTION_IMAGE / AZ_STAGING_IMAGE (linuxFxVersion)
 #   webapp deployment slot list    AZ_STAGING_SLOT (default empty: no slot)
 #   identity show                  AZ_IDENTITY (JSON; default empty: ResourceNotFound)
-#   identity create                an identity named after --name, with the --tags given
+#   identity create                an identity named after --name, with the --tags given and,
+#                                  as Azure does, "resourcegroups" in lowercase in its id
 #   identity delete                exit 0
 #
 # AZ_FAIL_ON makes every command whose arguments contain it fail with
@@ -59,7 +60,7 @@ case "$*" in
       previous="$argument"
     done
     jq -n --arg name "$name" --argjson tags "$tags" '{
-      id: "/subscriptions/sub-1/resourceGroups/apps-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/\($name)",
+      id: "/subscriptions/sub-1/resourcegroups/apps-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/\($name)",
       clientId: "22222222-2222-2222-2222-222222222222",
       tags: $tags
     }'

@@ -54,6 +54,14 @@ existing_identity() {
   assert_equal "$output" "0"
 }
 
+@test "application_identity_setup: the id az returns with resourcegroups in lowercase is given to tofu as resourceGroups" {
+  export AZ_IDENTITY=$(existing_identity '{"application_id":"4","environment":"development"}' | jq -c '.id |= sub("resourceGroups"; "resourcegroups")')
+
+  run_setup
+
+  assert_equal "$(tofu_variable .application_identity_id)" "$IDENTITY_ID"
+}
+
 @test "application_identity_setup: an identity with the name and other tags is an error" {
   export AZ_IDENTITY=$(existing_identity '{"application_id":"99","environment":"development"}')
 
